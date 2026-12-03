@@ -68,7 +68,6 @@ async def check_email_exists(session, email):
         return False
 
 async def check_many_emails(emails, needed, concurrency=20):
-    """Check emails concurrently and stop as soon as `needed` available ones are found."""
     random.shuffle(emails)
     sem = asyncio.Semaphore(concurrency)
     found = []

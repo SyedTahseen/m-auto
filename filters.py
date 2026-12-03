@@ -1,10 +1,4 @@
-"""
-filters.py — Meeff filter management (gender, age, nationality).
-
-The keyboard builders that existed identically in common.py have been
-consolidated here. common.py can be removed entirely.
-"""
-
+import html
 import json
 import logging
 from datetime import datetime
@@ -13,16 +7,12 @@ import aiohttp
 from aiogram import types
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
+from common import FILTER_URL, meeff_headers, safe_edit_text
 from db import get_current_account, get_user_filters, set_user_filters
 
 logger = logging.getLogger(__name__)
 
-MEEFF_FILTER_URL = "https://api.meeff.com/user/updateFilter/v1"
-FILTER_HEADERS = {
-    "User-Agent": "okhttp/4.12.0",
-    "Accept-Encoding": "gzip",
-    "content-type": "application/json; charset=utf-8",
-}
+NO_ACCOUNT_TEXT = "No active account selected.\nPlease go to Accounts and select one first."
 
 NATIONALITY_COUNTRIES = [
     ("RU", "🇷🇺"), ("UA", "🇺🇦"), ("BY", "🇧🇾"), ("IR", "🇮🇷"), ("PH", "🇵🇭"),
@@ -78,7 +68,6 @@ def get_nationality_keyboard() -> InlineKeyboardMarkup:
 
 
 def _build_filter_data(existing: dict) -> dict:
-    """Merge stored values with safe defaults."""
     return {
         "filterGenderType": existing.get("filterGenderType", 5),
         "filterBirthYearFrom": existing.get("filterBirthYearFrom", 1995),
@@ -97,13 +86,9 @@ def _build_filter_data(existing: dict) -> dict:
 async def filter_command(msg, edit: bool = False) -> None:
     user_id = getattr(msg, "chat", msg).id
     token = await get_current_account(user_id)
-    text = (
-        "<b>Filters</b> — set your preferences:"
-        if token
-        else "No active account selected.\nPlease go to Accounts and select one first."
-    )
+    text = "<b>Filters</b> — set your preferences:" if token else NO_ACCOUNT_TEXT
     if edit and hasattr(msg, "edit_text"):
-        await msg.edit_text(text, reply_markup=get_filter_keyboard(), parse_mode="HTML")
+        await safe_edit_text(msg, text, reply_markup=get_filter_keyboard(), parse_mode="HTML")
     else:
         await msg.answer(text, reply_markup=get_filter_keyboard(), parse_mode="HTML")
 
@@ -112,8 +97,8 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
     user_id = callback_query.from_user.id
     token = await get_current_account(user_id)
     if not token:
-        await callback_query.message.edit_text(
-            "No active account selected.\nPlease go to Accounts and select one first.",
+        await safe_edit_text(
+            callback_query.message, NO_ACCOUNT_TEXT,
             reply_markup=get_filter_keyboard(), parse_mode="HTML",
         )
         await callback_query.answer()
@@ -123,23 +108,25 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
     existing = (await get_user_filters(user_id, token)) or {}
     filter_data = _build_filter_data(existing)
 
-
     if d == "filter_gender":
-        await callback_query.message.edit_text(
+        await safe_edit_text(
+            callback_query.message,
             "<b>Gender</b> — select a filter:", reply_markup=get_gender_keyboard(), parse_mode="HTML"
         )
         await callback_query.answer()
         return
 
     if d == "filter_age":
-        await callback_query.message.edit_text(
+        await safe_edit_text(
+            callback_query.message,
             "<b>Age</b> — select a minimum age:", reply_markup=get_age_keyboard(), parse_mode="HTML"
         )
         await callback_query.answer()
         return
 
     if d == "filter_nationality":
-        await callback_query.message.edit_text(
+        await safe_edit_text(
+            callback_query.message,
             "<b>Nationality</b> — select a country:", reply_markup=get_nationality_keyboard(), parse_mode="HTML"
         )
         await callback_query.answer()
@@ -149,7 +136,6 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
         await filter_command(callback_query.message, edit=True)
         await callback_query.answer()
         return
-
 
     if d.startswith("filter_gender_"):
         gender = d.split("_")[-1]
@@ -171,19 +157,20 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
 
     await set_user_filters(user_id, token, filter_data)
 
-    headers = {**FILTER_HEADERS, "meeff-access-token": token}
     async with aiohttp.ClientSession() as session:
-        async with session.post(MEEFF_FILTER_URL, data=json.dumps(filter_data), headers=headers) as resp:
+        async with session.post(FILTER_URL, data=json.dumps(filter_data), headers=meeff_headers(token)) as resp:
             if resp.status == 200:
-                await callback_query.message.edit_text(
+                await safe_edit_text(
+                    callback_query.message,
                     f"{confirm_msg}\n\n<b>Filters</b> — set your preferences:",
                     reply_markup=get_filter_keyboard(), parse_mode="HTML",
                 )
             else:
                 resp_text = await resp.text()
                 logger.warning("Filter update failed (%s): %s", resp.status, resp_text)
-                await callback_query.message.edit_text(
-                    f"Failed to update filter.\n<code>{resp_text}</code>",
+                await safe_edit_text(
+                    callback_query.message,
+                    f"Failed to update filter.\n<code>{html.escape(resp_text)}</code>",
                     reply_markup=get_filter_keyboard(), parse_mode="HTML",
                 )
 

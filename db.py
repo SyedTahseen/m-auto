@@ -1,25 +1,11 @@
-"""
-db.py — SQLite backend
-
-Schema
-------
-profile         (user_id, token, name, active, email, filters_json, info_card, device_info_json)
-current_account (user_id, token)
-blocklists      (user_id, permanent_json, temporary_json, active)
-settings        (user_id, explore_url)
-country_filters (user_id, enabled, mode, codes_json)
-
-DB file location is controlled by SQLITE_PATH env var (default: meeff.db).
-"""
-
-import os
-import json
-import re
 import asyncio
+import json
 import logging
-import tempfile
+import os
+import re
 import shutil
 import sqlite3
+import tempfile
 
 import aiosqlite
 from dotenv import load_dotenv
@@ -35,12 +21,6 @@ _conn: aiosqlite.Connection | None = None
 
 
 async def _ensure_schema() -> None:
-    """Create any missing tables and run column/trigger migrations on the live connection.
-
-    Called on every (re)connect — both at startup and after restore_db — so that an
-    older backup file (missing tables or columns added in later versions) is always
-    brought up to the current schema before the app uses it.
-    """
     await _conn.executescript("""
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
@@ -55,7 +35,7 @@ async def _ensure_schema() -> None:
             filters_json     TEXT,
             info_card        TEXT,
             device_info_json TEXT,
-            created_at       TEXT DEFAULT (datetime('now','subsec')),
+            created_at       TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
             PRIMARY KEY (user_id, token)
         );
 
@@ -89,7 +69,6 @@ async def _ensure_schema() -> None:
 
 
 async def init_db() -> None:
-    """Open the shared connection and create tables. Call once at startup."""
     global _conn
     _conn = await aiosqlite.connect(DB_PATH, check_same_thread=False)
     _conn.row_factory = aiosqlite.Row
@@ -98,21 +77,6 @@ async def init_db() -> None:
 
 
 async def _migrate_add_created_at() -> None:
-    """One-time migration: add created_at to profile if missing, backfill by rowid order.
-
-    SQLite forbids ALTER TABLE ... ADD COLUMN with a non-constant default (like
-    datetime('now')) on a table that already has rows, so we add the column plain,
-    then backfill in a separate UPDATE.
-
-    Rows created before this migration have no created_at value. We backfill them using
-    their rowid (SQLite's insertion-order proxy for a normal, non-WITHOUT-ROWID table) so
-    existing accounts keep their relative oldest->newest order.
-
-    A trigger handles all *future* inserts: the column default in CREATE TABLE only
-    applies to brand-new databases, not to a column added via ALTER TABLE, so without
-    this trigger every account added after migration would get created_at=NULL and
-    sort order would break again.
-    """
     cur = await _conn.execute("PRAGMA table_info(profile)")
     cols = [r["name"] for r in await cur.fetchall()]
     if "created_at" in cols:
@@ -133,28 +97,22 @@ async def _migrate_add_created_at() -> None:
            WHERE created_at IS NULL"""
     )
     await _conn.commit()
-    await _ensure_created_at_trigger()
 
 
 async def _ensure_created_at_trigger() -> None:
-    """Auto-populate created_at on insert for rows that didn't set it explicitly.
-
-    Needed because a column added via ALTER TABLE doesn't carry the CREATE TABLE
-    default, and several INSERT statements across this file don't list created_at.
-    """
+    await _conn.execute("DROP TRIGGER IF EXISTS trg_profile_created_at")
     await _conn.execute(
-        """CREATE TRIGGER IF NOT EXISTS trg_profile_created_at
+        """CREATE TRIGGER trg_profile_created_at
            AFTER INSERT ON profile
            WHEN NEW.created_at IS NULL
            BEGIN
-               UPDATE profile SET created_at = datetime('now','subsec') WHERE rowid = NEW.rowid;
+               UPDATE profile SET created_at = strftime('%Y-%m-%d %H:%M:%f','now') WHERE rowid = NEW.rowid;
            END"""
     )
     await _conn.commit()
 
 
 async def close_db() -> None:
-    """Cleanly close the shared connection (call on shutdown)."""
     global _conn
     if _conn is not None:
         await _conn.close()
@@ -195,7 +153,6 @@ async def set_token(user_id, token: str, account_name: str, email: str | None = 
     async with _lock:
         conn = _get_conn()
         if email:
-
             await conn.execute(
                 "DELETE FROM profile WHERE user_id=? AND email=? AND token!=?",
                 (str(user_id), email, token),
@@ -224,7 +181,6 @@ async def set_account_active(user_id, token: str, active: bool) -> None:
 
 
 async def get_tokens(user_id) -> list[dict]:
-    """Return only active accounts, oldest first."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token, name, filters_json, active, email, created_at FROM profile "
@@ -235,7 +191,6 @@ async def get_tokens(user_id) -> list[dict]:
 
 
 async def get_all_tokens(user_id) -> list[dict]:
-    """Return all accounts regardless of active flag, oldest first."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token, name, filters_json, active, email, created_at FROM profile "
@@ -243,19 +198,6 @@ async def get_all_tokens(user_id) -> list[dict]:
         (str(user_id),),
     )
     return [_row_to_account(r) for r in await cur.fetchall()]
-
-
-async def list_tokens() -> list[dict]:
-    """Return all active accounts across all users, oldest first."""
-    conn = _get_conn()
-    cur = await conn.execute(
-        "SELECT user_id, token, name, filters_json, active, email, created_at FROM profile "
-        "WHERE active=1 ORDER BY created_at ASC, rowid ASC"
-    )
-    return [
-        {"user_id": r["user_id"], **_row_to_account(r)}
-        for r in await cur.fetchall()
-    ]
 
 
 async def set_current_account(user_id, token: str) -> None:
@@ -270,7 +212,6 @@ async def set_current_account(user_id, token: str) -> None:
 
 
 async def get_current_account(user_id) -> str | None:
-    """Return token only if it still exists and is active."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token FROM current_account WHERE user_id=?", (str(user_id),)
@@ -478,7 +419,6 @@ async def upsert_blocklist(user_id, *, permanent: list | None = None,
 
 
 async def add_to_blocklist(user_id, entry: str, list_name: str) -> None:
-    """Add entry to 'permanent' or 'temporary' blocklist (no-op if already present)."""
     assert list_name in ("permanent", "temporary")
     col = f"{list_name}_json"
     async with _lock:
@@ -573,7 +513,6 @@ async def replace_token(user_id, old_token: str, new_token: str) -> None:
                         "DELETE FROM profile WHERE user_id=? AND token=?", (uid, old_token)
                     )
 
-
             cur3 = await conn.execute(
                 "SELECT info_card FROM profile WHERE user_id=? AND token=?", (uid, new_token)
             )
@@ -603,9 +542,14 @@ async def replace_token(user_id, old_token: str, new_token: str) -> None:
         logger.error("replace_token failed: %s", e)
 
 
+def _make_temp_path() -> str:
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    return path
+
+
 async def backup_db() -> bytes:
-    """Return a consistent binary snapshot using SQLite's online backup API."""
-    tmp = tempfile.mktemp(suffix=".db")
+    tmp = _make_temp_path()
     try:
         async with _lock:
             conn = _get_conn()
@@ -620,11 +564,10 @@ async def backup_db() -> bytes:
 
 
 async def restore_db(data: bytes) -> None:
-    """Replace live DB with uploaded bytes, then reconnect."""
     global _conn
     if data[:16] != b"SQLite format 3\x00":
         raise ValueError("Uploaded file is not a valid SQLite database.")
-    tmp = tempfile.mktemp(suffix=".db")
+    tmp = _make_temp_path()
     with open(tmp, "wb") as f:
         f.write(data)
     async with _lock:
@@ -637,7 +580,6 @@ async def restore_db(data: bytes) -> None:
         await _conn.execute("PRAGMA journal_mode=WAL")
         await _conn.execute("PRAGMA synchronous=NORMAL")
         await _conn.commit()
-
 
         await _ensure_schema()
     logger.info("Database restored successfully.")

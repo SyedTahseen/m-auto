@@ -476,7 +476,6 @@ async def try_signup(state):
 
 
 async def accept_tos(meeff_user_id: str):
-    """POST TOS acceptance after account registration — required by Meeff."""
     url = f"https://api.meeff.com/tos/info/v1/{meeff_user_id}"
     payload = {
         "TOS": True,
@@ -531,7 +530,6 @@ async def try_signin(email, password, device_info=None, access_token=None):
             return result
 
 async def verify_pending_device(access_token, pending_device_id):
-    """Verify a pending device when SecuredPendingDevice error occurs."""
     url = f"https://api.meeff.com/user/pendingdevice/{pending_device_id}/verify/v1"
     payload = {"locale": "en"}
     headers = {
