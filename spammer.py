@@ -1,11 +1,22 @@
-import aiohttp
-import itertools
-import random
+"""
+spammer.py — Mass account sign-up (spammer) flow.
+"""
+
 import asyncio
+import itertools
+import logging
+import random
 from datetime import datetime
+
+import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+
 from db import set_token, set_info_card, set_user_filters, set_device_info
-from signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image, random_device_info
+from net import shared_session
+from device_info import random_device_info
+from signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
+
+logger = logging.getLogger(__name__)
 
 SPAMMER_MENU = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Back", callback_data="spammer_menu")]
@@ -47,7 +58,7 @@ def generate_gmail_dot_variants(email):
     return combos
 
 
-async def check_email_exists(session, email):
+async def _check_email_available(session: aiohttp.ClientSession, email: str) -> bool:
     url = "https://api.meeff.com/user/checkEmail/v1"
     payload = {"email": email, "locale": "en"}
     headers = {
@@ -68,6 +79,7 @@ async def check_email_exists(session, email):
         return False
 
 async def check_many_emails(emails, needed, concurrency=20):
+    """Check emails concurrently and stop as soon as `needed` available ones are found."""
     random.shuffle(emails)
     sem = asyncio.Semaphore(concurrency)
     found = []
@@ -82,7 +94,7 @@ async def check_many_emails(emails, needed, concurrency=20):
             async with sem:
                 if stop_event.is_set():
                     return
-                ok = await check_email_exists(session, email)
+                ok = await _check_email_available(session, email)
                 if ok:
                     async with found_lock:
                         if len(found) < needed:
@@ -218,7 +230,7 @@ async def spammer_message_handler(message: Message):
             photo = message.photo[-1]
             file = await message.bot.get_file(photo.file_id)
             file_url = f"https://api.telegram.org/file/bot{message.bot.token}/{file.file_path}"
-            async with aiohttp.ClientSession() as session:
+            async with shared_session() as session:
                 async with session.get(file_url) as resp:
                     img_bytes = await resp.read()
             img_url = await meeff_upload_image(img_bytes)
@@ -379,7 +391,7 @@ async def spammer_callback_handler(callback: CallbackQuery):
                     await set_user_filters(user_id, access_token, filters)
 
                     try:
-                        async with aiohttp.ClientSession() as _session:
+                        async with shared_session() as _session:
                             async with _session.post(
                                 "https://api.meeff.com/user/updateFilter/v1",
                                 json=filters,
@@ -391,11 +403,9 @@ async def spammer_callback_handler(callback: CallbackQuery):
                                 },
                             ) as _resp:
                                 if _resp.status != 200:
-                                    import logging
-                                    logging.warning(f"Filter push failed for {email}: {_resp.status}")
+                                    logger.warning("Filter push failed for %s: %s", email, _resp.status)
                     except Exception as _e:
-                        import logging
-                        logging.warning(f"Filter push exception for {email}: {_e}")
+                        logger.warning("Filter push exception for %s: %s", email, _e)
                     user_data = login_result.get("user")
                     if user_data:
                         user_data["email"] = email

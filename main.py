@@ -5,36 +5,35 @@ import os
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-import aiohttp
 from aiogram import Bot, Dispatcher, Router, types
 from aiogram.filters import Command
-from aiogram.types import BotCommand, BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.types.callback_query import CallbackQuery
 from dotenv import load_dotenv
 
-from aio import aio_markup, aio_callback_handler
-from allcountry import handle_all_countries_callback
-from blocklist import (
-    add_to_permanent_blocklist, blocklist_command, get_user_blocklist, handle_blocklist_callback,
-)
-from chatroom import chatroom_command_handler, handle_chatroom_callback, send_message_to_everyone
-from common import (
-    ANSWER_URL, EXPLORE_URL_PREFIX, MEEFF_API, NOT_AUTHORIZED_TEXT, safe_edit_text,
-)
-from countries import countries_command_handler, handle_countries_callback
 from db import (
     backup_db, close_db, delete_token, get_all_tokens, get_current_account,
     get_device_info, get_info_card, get_tokens, init_db, replace_token,
     restore_db, set_account_active, set_current_account, set_device_info,
-    set_explore_url, set_token, transfer_user_data, update_token_metadata,
+    set_explore_url, set_token,
+    transfer_user_data, update_token_metadata,
 )
-from device_info import random_device_info
-from filters import filter_command, set_filter
+from net import close_session, shared_session
 from lounge import lounge_command_handler, handle_lounge_callback, send_lounge
+from chatroom import chatroom_command_handler, handle_chatroom_callback, send_message_to_everyone
+from unsubscribe import unsubscribe_command_handler, handle_unsubscribe_callback, unsubscribe_everyone
+from filters import filter_command, set_filter
+from aio import aio_markup, aio_callback_handler
+from allcountry import run_all_countries, handle_all_countries_callback
+from countries import countries_command_handler, handle_countries_callback
 from requests import handle_requests_callback, handle_custom_speed_message
+from blocklist import (
+    blocklist_command, handle_blocklist_callback,
+    add_to_permanent_blocklist, is_user_blocked,
+)
 from signup import signup_callback_handler, signup_message_handler
 from spammer import spammer_command, spammer_message_handler, spammer_callback_handler
-from unsubscribe import unsubscribe_command_handler, handle_unsubscribe_callback, unsubscribe_everyone
+from device_info import random_device_info
 
 load_dotenv()
 
@@ -66,6 +65,7 @@ user_states: dict[int, dict] = defaultdict(lambda: {
     "running": False,
     "status_message_id": None,
     "pinned_message_id": None,
+    "total_added_friends": 0,
 })
 
 
@@ -84,22 +84,6 @@ def has_valid_access(user_id: int) -> bool:
         return True
     exp = password_access.get(user_id)
     return exp is not None and exp > datetime.now()
-
-
-async def _require_access(message: types.Message) -> bool:
-    if has_valid_access(message.chat.id):
-        return True
-    await message.reply(NOT_AUTHORIZED_TEXT)
-    return False
-
-
-async def _check_token_status(session: aiohttp.ClientSession, token: str) -> dict:
-    headers = {"User-Agent": "okhttp/5.0.0-alpha.14", "Accept-Encoding": "gzip", "meeff-access-token": token}
-    async with session.get(
-        f"{MEEFF_API}/facetalk/vibemeet/history/count/v1",
-        params={"locale": "en"}, headers=headers,
-    ) as resp:
-        return await resp.json(content_type=None)
 
 
 def get_tools_markup() -> InlineKeyboardMarkup:
@@ -212,7 +196,8 @@ async def password_command(message: types.Message) -> None:
 
 @router.message(Command("start"))
 async def start_command(message: types.Message) -> None:
-    if not await _require_access(message):
+    if not has_valid_access(message.chat.id):
+        await message.reply("You are not authorized to use this bot.")
         return
     state = user_states[message.chat.id]
     status = await message.answer("Welcome! Choose an action below.", reply_markup=start_markup)
@@ -222,7 +207,8 @@ async def start_command(message: types.Message) -> None:
 
 @router.message(Command("tools"))
 async def tools_command(message: types.Message) -> None:
-    if not await _require_access(message):
+    if not has_valid_access(message.chat.id):
+        await message.reply("You are not authorized to use this bot.")
         return
     await message.answer("<b>Tools</b> — choose an option:", reply_markup=get_tools_markup(), parse_mode="HTML")
 
@@ -234,7 +220,7 @@ async def chatroom_command(message: types.Message) -> None:
 
 @router.message(Command("skip"))
 async def unsubscribe_command(message: types.Message) -> None:
-    await unsubscribe_command_handler(message, has_valid_access, get_current_account, get_tokens)
+    await unsubscribe_command_handler(message, has_valid_access, get_current_account, get_tokens, user_states)
 
 
 @router.message(Command("lounge"))
@@ -244,22 +230,27 @@ async def lounge_command(message: types.Message) -> None:
 
 @router.message(Command("invoke"))
 async def invoke_command(message: types.Message) -> None:
-    if not await _require_access(message):
-        return
     user_id = message.chat.id
+    if not has_valid_access(user_id):
+        await message.reply("You are not authorized to use this bot.")
+        return
     tokens = await get_tokens(user_id)
     if not tokens:
         await message.reply("No tokens found.")
         return
 
+    url = "https://api.meeff.com/facetalk/vibemeet/history/count/v1"
+    headers_base = {"User-Agent": "okhttp/5.0.0-alpha.14", "Accept-Encoding": "gzip"}
     disabled: list[dict] = []
 
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         for token_obj in tokens:
+            headers = {**headers_base, "meeff-access-token": token_obj["token"]}
             try:
-                result = await _check_token_status(session, token_obj["token"])
-                if result.get("errorCode") == "AuthRequired":
-                    disabled.append(token_obj)
+                async with session.get(url, params={"locale": "en"}, headers=headers) as resp:
+                    result = await resp.json(content_type=None)
+                    if result.get("errorCode") == "AuthRequired":
+                        disabled.append(token_obj)
             except Exception as e:
                 logger.error("Error checking token %s: %s", token_obj.get("name"), e)
                 disabled.append(token_obj)
@@ -278,9 +269,10 @@ async def invoke_command(message: types.Message) -> None:
 
 @router.message(Command("add"))
 async def add_person_command(message: types.Message) -> None:
-    if not await _require_access(message):
-        return
     user_id = message.chat.id
+    if not has_valid_access(user_id):
+        await message.reply("You are not authorized to use this bot.")
+        return
     args = message.text.strip().split()
     if len(args) < 2:
         await message.reply("Usage: /add <person_id>")
@@ -290,10 +282,10 @@ async def add_person_command(message: types.Message) -> None:
     if not token:
         await message.reply("No active account found.")
         return
-    url = ANSWER_URL.format(user_id=person_id)
+    url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={person_id}&isOkay=1"
     headers = {"meeff-access-token": token, "Connection": "keep-alive"}
     try:
-        async with aiohttp.ClientSession() as session:
+        async with shared_session() as session:
             async with session.get(url, headers=headers) as resp:
                 data = await resp.json(content_type=None)
         if data.get("errorCode") == "LikeExceeded":
@@ -309,16 +301,16 @@ async def add_person_command(message: types.Message) -> None:
 
 @router.message(Command("block"))
 async def blockadd_command(message: types.Message) -> None:
-    if not await _require_access(message):
-        return
     user_id = message.chat.id
+    if not has_valid_access(user_id):
+        await message.reply("You are not authorized to use this bot.")
+        return
     args = message.text.strip().split()
     if len(args) < 2:
         await message.reply("Usage: /block <user_id>")
         return
     block_id = args[1]
-    blocklist = await get_user_blocklist(user_id)
-    if block_id in blocklist:
+    if await is_user_blocked(user_id, block_id):
         await message.reply(f"User {block_id} is already blocked.")
         return
     await add_to_permanent_blocklist(user_id, block_id)
@@ -327,14 +319,16 @@ async def blockadd_command(message: types.Message) -> None:
 
 @router.message(Command("aio"))
 async def aio_command(message: types.Message) -> None:
-    if not await _require_access(message):
+    if not has_valid_access(message.chat.id):
+        await message.reply("You are not authorized to use this bot.")
         return
     await message.answer("<b>All-in-One</b> — choose an action:", reply_markup=aio_markup, parse_mode="HTML")
 
 
 @router.message(Command("countries"))
 async def countries_cmd(message: types.Message) -> None:
-    if not await _require_access(message):
+    if not has_valid_access(message.chat.id):
+        await message.reply("You are not authorized to use this bot.")
         return
     await countries_command_handler(message)
 
@@ -368,16 +362,17 @@ async def transfer_command(message: types.Message) -> None:
 
 @router.message(Command("assign"))
 async def assign_command(message: types.Message) -> None:
-    if not await _require_access(message):
-        return
     user_id = message.chat.id
+    if not has_valid_access(user_id):
+        await message.reply("You are not authorized to use this bot.")
+        return
     tokens = await get_tokens(user_id)
     if not tokens:
         await message.reply("No active accounts found. Enable accounts in Tools → Accounts first.")
         return
 
     status = await message.reply(f"Refreshing tokens for {len(tokens)} active account(s)…")
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         for idx, token_info in enumerate(tokens):
             old_token = token_info["token"]
             account_name = token_info.get("name", f"Account {idx + 1}")
@@ -390,15 +385,17 @@ async def assign_command(message: types.Message) -> None:
                 "content-type": "application/json; charset=utf-8",
             }
 
+
             try:
                 async with session.post(
-                    f"{MEEFF_API}/api/init/v2",
+                    "https://api.meeff.com/api/init/v2",
                     json={"platform": "android", "version": "7.0.5", "locale": "en"},
                     headers=headers,
                 ) as resp:
                     await resp.text()
             except Exception as e:
                 logger.warning("init call failed for %s: %s", account_name, e)
+
 
             stored_device = await get_device_info(user_id, old_token)
             device = stored_device or random_device_info()
@@ -407,7 +404,7 @@ async def assign_command(message: types.Message) -> None:
             j: dict = {}
             try:
                 async with session.post(
-                    f"{MEEFF_API}/user/login/v4",
+                    "https://api.meeff.com/user/login/v4",
                     json=device_payload, headers=headers,
                 ) as resp:
                     j = await resp.json(content_type=None)
@@ -443,6 +440,7 @@ async def handle_main_message(message: types.Message) -> None:
     user_id = message.from_user.id
     state = user_states[user_id]
 
+
     if user_id in restore_pending and message.document:
         restore_pending.discard(user_id)
         doc = message.document
@@ -476,6 +474,7 @@ async def handle_main_message(message: types.Message) -> None:
         await handle_custom_speed_message(message, state, bot, get_tokens, get_current_account)
         return
 
+
     if message.text and message.text.startswith("/"):
         return
 
@@ -488,10 +487,12 @@ async def handle_main_message(message: types.Message) -> None:
 
     text = message.text.strip()
 
-    if text.startswith(EXPLORE_URL_PREFIX):
+
+    if text.startswith("https://api.meeff.com/user/explore/"):
         await set_explore_url(user_id, text)
         await message.reply("Explore URL saved!")
         return
+
 
     parts = text.split(" ")
     token = parts[0]
@@ -499,9 +500,19 @@ async def handle_main_message(message: types.Message) -> None:
         await message.reply("Invalid token. Please try again.")
         return
 
+
+    headers = {
+        "User-Agent": "okhttp/5.0.0-alpha.14",
+        "Accept-Encoding": "gzip",
+        "meeff-access-token": token,
+    }
     try:
-        async with aiohttp.ClientSession() as session:
-            result = await _check_token_status(session, token)
+        async with shared_session() as session:
+            async with session.get(
+                "https://api.meeff.com/facetalk/vibemeet/history/count/v1",
+                params={"locale": "en"}, headers=headers,
+            ) as resp:
+                result = await resp.json(content_type=None)
         if result.get("errorCode") == "AuthRequired":
             await message.reply("Token is invalid or disabled.")
             return
@@ -525,13 +536,14 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         await callback_query.answer("You are not authorized.")
         return
 
+
     if await spammer_callback_handler(callback_query):
         return
     if await signup_callback_handler(callback_query):
         return
     if await handle_blocklist_callback(callback_query):
         return
-    if await handle_unsubscribe_callback(callback_query, bot, user_id, get_current_account, get_tokens, unsubscribe_everyone):
+    if await handle_unsubscribe_callback(callback_query, state, bot, user_id, get_current_account, get_tokens, unsubscribe_everyone):
         return
     if await handle_chatroom_callback(callback_query, state, bot, user_id, get_current_account, get_tokens, send_message_to_everyone):
         return
@@ -543,11 +555,13 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     if await handle_countries_callback(callback_query):
         return
     if await handle_all_countries_callback(
-        callback_query, state, bot, user_id, get_current_account, get_tokens, start_markup,
+        callback_query, state, bot, user_id, get_current_account, get_tokens,
+        set_current_account, run_all_countries, start_markup,
     ):
         return
     if await handle_requests_callback(
-        callback_query, state, bot, user_id, get_current_account, get_tokens, start_markup,
+        callback_query, state, bot, user_id, get_current_account, get_tokens,
+        set_current_account, start_markup,
     ):
         return
 
@@ -556,6 +570,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         return
 
     data = callback_query.data
+
 
     if data == "manage_accounts":
         await _show_accounts(callback_query.message, user_id)
@@ -616,18 +631,27 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         else:
             await callback_query.answer("No info card for this account.")
 
+
     elif data in ("back_to_menu", "open_tools"):
-        await safe_edit_text(
-            callback_query.message,
-            "<b>Tools</b> — choose an option:", reply_markup=get_tools_markup(), parse_mode="HTML",
-        )
+        try:
+            await callback_query.message.edit_text(
+                "<b>Tools</b> — choose an option:", reply_markup=get_tools_markup(), parse_mode="HTML"
+            )
+        except Exception as e:
+            if "message is not modified" not in str(e):
+                raise
         await callback_query.answer()
 
     elif data == "back_to_start":
-        await safe_edit_text(
-            callback_query.message, "Welcome! Choose an action below.", reply_markup=start_markup
-        )
+        try:
+            await callback_query.message.edit_text(
+                "Welcome! Choose an action below.", reply_markup=start_markup
+            )
+        except Exception as e:
+            if "message is not modified" not in str(e):
+                raise
         await callback_query.answer()
+
 
     elif data == "settings_filters":
         await filter_command(callback_query.message, edit=True)
@@ -636,12 +660,14 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     elif data == "settings_blocklist":
         await blocklist_command(callback_query, edit=True)
 
+
     elif data == "db_backup":
         if not is_admin(user_id):
             await callback_query.answer("Admins only.", show_alert=True)
             return
         await callback_query.answer("Creating backup…")
         try:
+            from aiogram.types import BufferedInputFile
             db_bytes = await backup_db()
             filename = f"meeff_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
             await callback_query.message.answer_document(
@@ -692,6 +718,7 @@ async def main() -> None:
         logger.info("Bot starting…")
         await dp.start_polling(bot)
     finally:
+        await close_session()
         await close_db()
         logger.info("Bot stopped.")
 

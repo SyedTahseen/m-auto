@@ -1,53 +1,64 @@
-import aiohttp
+"""
+signup.py — Account sign-up and sign-in flows.
+"""
+
+import html
 import json
+
+import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from db import set_token, set_info_card, get_info_card, set_user_filters, get_user_filters, set_device_info, get_device_info
-from requests import format_user
+from dateutil import parser as dateutil_parser
+from datetime import datetime, timezone
+
+from db import set_token, set_info_card, set_user_filters, get_user_filters, set_device_info
+from net import shared_session
 from device_info import random_device_info
 
-def format_user_with_nationality(user):
-    def time_ago(dt_str):
-        if not dt_str:
-            return "N/A"
-        try:
-            from dateutil import parser
-            from datetime import datetime, timezone
-            dt = parser.isoparse(dt_str)
-            now = datetime.now(timezone.utc)
-            diff = now - dt
-            minutes = int(diff.total_seconds() // 60)
-            if minutes < 1:
-                return "just now"
-            elif minutes < 60:
-                return f"{minutes} min ago"
-            hours = minutes // 60
-            if hours < 24:
-                return f"{hours} hr ago"
-            days = hours // 24
-            return f"{days} day(s) ago"
-        except Exception:
-            return "unknown"
-    last_active = time_ago(user.get("recentAt"))
 
+def _time_ago(dt_str: str | None) -> str:
+    if not dt_str:
+        return "N/A"
+    try:
+        diff = datetime.now(timezone.utc) - dateutil_parser.isoparse(dt_str)
+        minutes = int(diff.total_seconds() // 60)
+        if minutes < 1:
+            return "just now"
+        if minutes < 60:
+            return f"{minutes} min ago"
+        hours = minutes // 60
+        if hours < 24:
+            return f"{hours} hr ago"
+        return f"{hours // 24} day(s) ago"
+    except Exception:
+        return "unknown"
+
+
+def format_user_with_nationality(user: dict) -> str:
+    """Format a user card including optional email/password/token credentials."""
+    last_active = _time_ago(user.get("recentAt"))
+
+    photos = " ".join(
+        f"<a href='{html.escape(url)}'>Photo</a>" for url in user.get("photoUrls", [])
+    )
     card = (
-        f"<b>Name:</b> {user.get('name', 'N/A')}\n"
-        f"<b>ID:</b> <code>{user.get('_id', 'N/A')}</code>\n"
-        f"<b>Description:</b> {user.get('description', 'N/A')}\n"
-        f"<b>Birth Year:</b> {user.get('birthYear', 'N/A')}\n"
-        f"<b>Nationality Code:</b> {user.get('nationalityCode', 'N/A')}\n"
-        f"<b>Platform:</b> {user.get('platform', 'N/A')}\n"
-        f"<b>Profile Score:</b> {user.get('profileScore', 'N/A')}\n"
-        f"<b>Distance:</b> {user.get('distance', 'N/A')} km\n"
-        f"<b>Language Codes:</b> {', '.join(user.get('languageCodes', []))}\n"
+        f"<b>Name:</b> {html.escape(str(user.get('name', 'N/A')))}\n"
+        f"<b>ID:</b> <code>{html.escape(str(user.get('_id', 'N/A')))}</code>\n"
+        f"<b>Description:</b> {html.escape(str(user.get('description', 'N/A')))}\n"
+        f"<b>Birth Year:</b> {html.escape(str(user.get('birthYear', 'N/A')))}\n"
+        f"<b>Nationality Code:</b> {html.escape(str(user.get('nationalityCode', 'N/A')))}\n"
+        f"<b>Platform:</b> {html.escape(str(user.get('platform', 'N/A')))}\n"
+        f"<b>Profile Score:</b> {html.escape(str(user.get('profileScore', 'N/A')))}\n"
+        f"<b>Distance:</b> {html.escape(str(user.get('distance', 'N/A')))} km\n"
+        f"<b>Language Codes:</b> {html.escape(', '.join(user.get('languageCodes', [])))}\n"
         f"<b>Last Active:</b> {last_active}\n"
-        "Photos: " + ' '.join([f"<a href='{url}'>Photo</a>" for url in user.get('photoUrls', [])])
+        f"Photos: {photos}"
     )
     if "email" in user:
-        card += f"\n<b>Email:</b> <code>{user['email']}</code>"
+        card += f"\n<b>Email:</b> <code>{html.escape(user['email'])}</code>"
     if "password" in user:
-        card += f"\n<b>Password:</b> <code>{user['password']}</code>"
+        card += f"\n<b>Password:</b> <code>{html.escape(user['password'])}</code>"
     if "token" in user:
-        card += f"\n<b>Token:</b> <code>{user['token']}</code>"
+        card += f"\n<b>Token:</b> <code>{html.escape(user['token'])}</code>"
     return card
 
 SIGNUP_MENU = InlineKeyboardMarkup(inline_keyboard=[
@@ -105,7 +116,7 @@ async def check_email_exists(email):
         'Content-Type': "application/json",
         'content-type': "application/json; charset=utf-8"
     }
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             status = resp.status
             try:
@@ -115,10 +126,6 @@ async def check_email_exists(email):
             if status == 406 or resp_json.get("errorCode") == "AlreadyInUse":
                 return False, resp_json.get("errorMessage", "This email address is already in use.")
             return True, ""
-
-async def signup_command(message: Message):
-    user_signup_states[message.chat.id] = {"stage": "menu"}
-    await message.answer("Choose an option:", reply_markup=SIGNUP_MENU)
 
 async def signup_callback_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
@@ -286,7 +293,7 @@ async def signup_message_handler(message: Message):
             photo = message.photo[-1]
             file = await message.bot.get_file(photo.file_id)
             file_url = f"https://api.telegram.org/file/bot{message.bot.token}/{file.file_path}"
-            async with aiohttp.ClientSession() as session:
+            async with shared_session() as session:
                 async with session.get(file_url) as resp:
                     img_bytes = await resp.read()
             img_url = await meeff_upload_image(img_bytes)
@@ -393,7 +400,7 @@ async def meeff_upload_image(img_bytes):
         'Content-Type': "application/json; charset=utf-8"
     }
     try:
-        async with aiohttp.ClientSession() as session:
+        async with shared_session() as session:
             async with session.post(url, data=json.dumps(payload), headers=headers) as resp:
                 resp_json = await resp.json()
                 upload_info = resp_json.get("data", {}).get("uploadImageInfoList", [{}])[0]
@@ -463,7 +470,7 @@ async def try_signup(state):
         'Accept-Encoding': "gzip",
         'content-type': "application/json; charset=utf-8"
     }
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             result = await resp.json(content_type=None)
 
@@ -476,6 +483,7 @@ async def try_signup(state):
 
 
 async def accept_tos(meeff_user_id: str):
+    """POST TOS acceptance after account registration — required by Meeff."""
     url = f"https://api.meeff.com/tos/info/v1/{meeff_user_id}"
     payload = {
         "TOS": True,
@@ -492,7 +500,7 @@ async def accept_tos(meeff_user_id: str):
         'content-type': "application/json; charset=utf-8"
     }
     try:
-        async with aiohttp.ClientSession() as session:
+        async with shared_session() as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 return await resp.json(content_type=None)
     except Exception as ex:
@@ -519,7 +527,7 @@ async def try_signin(email, password, device_info=None, access_token=None):
 
     if access_token:
         headers['meeff-access-token'] = access_token
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             result = await resp.json(content_type=None)
             if result.get("errorCode") == "SecuredPendingDevice":
@@ -530,6 +538,7 @@ async def try_signin(email, password, device_info=None, access_token=None):
             return result
 
 async def verify_pending_device(access_token, pending_device_id):
+    """Verify a pending device when SecuredPendingDevice error occurs."""
     url = f"https://api.meeff.com/user/pendingdevice/{pending_device_id}/verify/v1"
     payload = {"locale": "en"}
     headers = {
@@ -539,7 +548,7 @@ async def verify_pending_device(access_token, pending_device_id):
         'content-type': "application/json; charset=utf-8"
     }
     try:
-        async with aiohttp.ClientSession() as session:
+        async with shared_session() as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 return await resp.json(content_type=None)
     except Exception as ex:
@@ -555,7 +564,7 @@ async def resend_verification_email(access_token):
         'meeff-access-token': access_token,
         'content-type': "application/json; charset=utf-8"
     }
-    async with aiohttp.ClientSession() as session:
+    async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             try:
                 return await resp.json(content_type=None)

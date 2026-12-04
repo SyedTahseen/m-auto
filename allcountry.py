@@ -1,15 +1,22 @@
+"""
+allcountry.py — Cycle through every country and send friend requests.
+
+For each country the filter is updated to that country, then up to
+REQUESTS_PER_COUNTRY users are liked before moving on.
+"""
+
 import asyncio
 import html
 import logging
+import time
 from datetime import datetime
 
 import aiohttp
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from blocklist import is_blocklist_active, add_to_temporary_blocklist, get_user_blocklist
-from common import ANSWER_URL, FILTER_URL, NO_EXPLORE_URL_TEXT, meeff_headers
+from blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
 from db import get_explore_url
-from requests import format_elapsed, format_user, pin_status, safe_edit, unpin_status
+from requests import CardBuffer, UPDATE_INTERVAL, format_user, safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -29,31 +36,48 @@ COUNTRIES = [
     "WS", "SM", "ST", "SA", "SN", "RS", "SC", "SL", "SG", "SX", "SK", "SI", "SB", "SO", "ZA", "GS",
     "SS", "ES", "LK", "SD", "SR", "SJ", "SE", "CH", "SY", "TW", "TJ", "TZ", "TH", "TL", "TG", "TK",
     "TO", "TT", "TN", "TR", "TM", "TC", "TV", "UG", "UA", "AE", "GB", "US", "UM", "UY", "UZ", "VU",
-    "VE", "VN", "VG", "VI", "WF", "EH", "YE", "ZM", "ZW"
+    "VE", "VN", "VG", "VI", "WF", "EH", "YE", "ZM", "ZW",
 ]
+
 REQUESTS_PER_COUNTRY = 2
-FILTER_BIRTH_YEAR_FROM = 1981
-MIN_AGE = 18
+
+_BASE_HEADERS = {
+    "User-Agent": "okhttp/4.12.0",
+    "Accept-Encoding": "gzip",
+    "Content-Type": "application/json; charset=utf-8",
+}
 
 ALL_COUNTRIES_CHOICE_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
     [
         InlineKeyboardButton(text="Current", callback_data="allcountries_current"),
-        InlineKeyboardButton(text="All", callback_data="allcountries_all"),
+        InlineKeyboardButton(text="All",     callback_data="allcountries_all"),
     ],
     [InlineKeyboardButton(text="Cancel", callback_data="allcountries_cancel")],
 ])
 ALL_COUNTRIES_ALL_CONFIRM_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Confirm", callback_data="allcountries_confirm")],
-    [InlineKeyboardButton(text="Cancel", callback_data="allcountries_cancel")],
+    [InlineKeyboardButton(text="Cancel",  callback_data="allcountries_cancel")],
 ])
 ALL_COUNTRIES_STOP_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Stop Requests", callback_data="allcountries_stop")],
+    [InlineKeyboardButton(text="Stop Requests", callback_data="stop")],
 ])
 
 
-def format_progress_single(account_name, country_code, added, countries_processed):
+def _format_time_used(start: datetime, end: datetime) -> str:
+    total = int((end - start).total_seconds())
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m}m {s}s"
+    if m:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+def _format_progress(account_name: str, country_code: str,
+                     added: int, countries_processed: int) -> str:
     return (
-        "<b>[ ALL COUNTRIES ]</b>\n"
+        f"<b>[ ALL COUNTRIES ]</b>\n"
         f"Account: {html.escape(account_name)}\n"
         f"Country: {country_code}\n"
         f"├ Sent: {added}\n"
@@ -62,24 +86,27 @@ def format_progress_single(account_name, country_code, added, countries_processe
     )
 
 
-def format_result_single(account_name, total_added, countries_processed, start_time, end_time,
-                         like_exceeded=False, finished_by_user=False):
-    status = "<b>[ STOPPED ]</b>" if finished_by_user else "<b>[ DONE ]</b>"
+def _format_result(account_name: str, total_added: int, countries_processed: int,
+                   start: datetime, end: datetime,
+                   like_exceeded: bool = False, stopped_by_user: bool = False) -> str:
+    status = "<b>[ STOPPED ]</b>" if stopped_by_user else "<b>[ DONE ]</b>"
     extra = "\n<b>Like limit exceeded!</b>" if like_exceeded else ""
     return (
         f"{status}\n"
-        f"Account: {html.escape(account_name)}{extra}\n"
-        f"\n• Total Requests Sent: {total_added}"
-        f"\n• Countries Processed: {countries_processed}"
-        f"\nTime used: {format_elapsed(start_time, end_time)}"
+        f"Account: {html.escape(account_name)}{extra}\n\n"
+        f"• Total Requests Sent: {total_added}\n"
+        f"• Countries Processed: {countries_processed}\n"
+        f"Time used: {_format_time_used(start, end)}"
     )
 
 
-async def update_country_filter(session, headers, country_code):
+async def _update_country_filter(session: aiohttp.ClientSession,
+                                 headers: dict, country_code: str) -> None:
+    url = "https://api.meeff.com/user/updateFilter/v1"
     data = {
         "filterGenderType": 5,
-        "filterBirthYearFrom": FILTER_BIRTH_YEAR_FROM,
-        "filterBirthYearTo": datetime.now().year - MIN_AGE,
+        "filterBirthYearFrom": 1981,
+        "filterBirthYearTo": 2007,
         "filterDistance": 510,
         "filterLanguageCodes": "",
         "filterNationalityBlock": 0,
@@ -90,14 +117,16 @@ async def update_country_filter(session, headers, country_code):
         "locale": "en",
     }
     try:
-        async with session.post(FILTER_URL, json=data, headers=headers) as resp:
+        async with session.post(url, json=data, headers=headers) as resp:
             if resp.status != 200:
-                logger.error("Failed to update country: %s, status: %s", country_code, resp.status)
+                logger.error("Failed to update country filter to %s: %s", country_code, resp.status)
     except Exception as e:
         logger.error("Error updating country filter for %s: %s", country_code, e)
 
 
-async def fetch_users(session, headers, user_id):
+async def _fetch_users(session: aiohttp.ClientSession, headers: dict,
+                       user_id) -> list | None:
+    """Return list of users, or None if no explore URL is configured."""
     url = await get_explore_url(user_id)
     if not url:
         return None
@@ -110,98 +139,124 @@ async def fetch_users(session, headers, user_id):
     return []
 
 
-async def like_user(session, headers, user_id):
+async def _like_user(session: aiohttp.ClientSession, headers: dict, target_id: str) -> bool:
+    """Like a user. Returns False if the rate limit was hit (HTTP 429)."""
+    url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={target_id}&isOkay=1"
     try:
-        async with session.get(ANSWER_URL.format(user_id=user_id), headers=headers) as resp:
-            if resp.status == 429:
-                return False
-            data = await resp.json(content_type=None)
-            if isinstance(data, dict) and data.get("errorCode") == "LikeExceeded":
-                return False
+        async with session.get(url, headers=headers) as resp:
+            return resp.status != 429
     except Exception as e:
-        logger.error("Error liking user %s: %s", user_id, e)
-    return True
+        logger.error("Error liking user %s: %s", target_id, e)
+        return True  # don't abort the loop on network errors
 
 
-async def run_all_countries_token(user_id, state, bot, token, account_name):
+async def run_all_countries_token(user_id, state: dict, bot,
+                                   token: str, account_name: str):
+    """Run the all-countries loop for a single token.
+
+    Returns (requests_sent, countries_processed, like_limit_exceeded).
+    """
     start_time = datetime.now()
     if not token:
-        await safe_edit(
-            bot, user_id, state["status_message_id"],
-            "No active account found. Please set an account before starting All Countries feature.",
+        await bot.edit_message_text(
+            chat_id=user_id, message_id=state["status_message_id"],
+            text="No active account found. Please set an account before starting All Countries.",
         )
-        state["running"] = False
-        state["finalized"] = True
         return 0, 0, False
 
-    headers = meeff_headers(token)
-    requests_sent = countries_processed = 0
+    headers = {**_BASE_HEADERS, "meeff-access-token": token}
+    requests_sent = 0
+    countries_processed = 0
     like_limit_exceeded = False
+    cards = CardBuffer(bot, user_id)
+    last_edit = 0.0
 
     async with aiohttp.ClientSession() as session:
         for country_code in COUNTRIES:
             if not state.get("running"):
                 break
-            await update_country_filter(session, headers, country_code)
-            users = await fetch_users(session, headers, user_id)
+
+            await _update_country_filter(session, headers, country_code)
+            users = await _fetch_users(session, headers, user_id)
+
             if users is None:
-                await safe_edit(bot, user_id, state["status_message_id"], NO_EXPLORE_URL_TEXT)
+                # No explore URL configured
+                await safe_edit(
+                    bot, user_id, state["status_message_id"],
+                    "⚠️ <b>No Explore URL saved.</b>\n\n"
+                    "Please send your Explore URL in chat to continue.\n"
+                    "It should start with: <code>https://api.meeff.com/user/explore/</code>",
+                )
                 state["running"] = False
+                await cards.flush(force=True)
                 return 0, 0, False
-            country_requests = 0
+
             countries_processed += 1
+            country_requests = 0
+
             for user in users:
                 if country_requests >= REQUESTS_PER_COUNTRY or not state.get("running"):
                     break
-                blocklist_active = await is_blocklist_active(user_id)
-                if blocklist_active and user["_id"] in await get_user_blocklist(user_id):
+
+                # Blocklist (only when enabled): skip blocked users; record the user as
+                # temporary only after the like actually went through.
+                blocklist_on = await is_blocklist_active(user_id)
+                if blocklist_on and await is_user_blocked(user_id, user["_id"]):
                     continue
 
-                if not await like_user(session, headers, user["_id"]):
+                if not await _like_user(session, headers, user["_id"]):
                     like_limit_exceeded = True
                     break
 
-                if blocklist_active:
+                if blocklist_on:
                     await add_to_temporary_blocklist(user_id, user["_id"])
 
                 requests_sent += 1
                 country_requests += 1
-                await safe_edit(
-                    bot, user_id, state["status_message_id"],
-                    format_progress_single(account_name, country_code, requests_sent, countries_processed),
-                    ALL_COUNTRIES_STOP_MARKUP,
-                )
-                try:
-                    await bot.send_message(user_id, format_user(user), parse_mode="HTML")
-                except Exception as e:
-                    logger.debug("send_message failed: %s", e)
+                state["total_added_friends"] = requests_sent
+                now = time.monotonic()
+                if now - last_edit > UPDATE_INTERVAL:
+                    last_edit = now
+                    await safe_edit(
+                        bot, user_id, state["status_message_id"],
+                        _format_progress(account_name, country_code, requests_sent, countries_processed),
+                        ALL_COUNTRIES_STOP_MARKUP,
+                    )
+                cards.add(format_user(user))
+                await cards.flush()
                 await asyncio.sleep(1)
+
+            state["countries_processed"] = countries_processed
+            state["total_added_friends"] = requests_sent
+
             if like_limit_exceeded:
                 break
             await asyncio.sleep(1)
+
+    await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
     await safe_edit(
         bot, user_id, state["status_message_id"],
-        format_result_single(
-            account_name, requests_sent, countries_processed,
-            start_time, end_time,
+        _format_result(
+            account_name, requests_sent, countries_processed, start_time, end_time,
             like_exceeded=like_limit_exceeded,
-            finished_by_user=not state.get("running", True),
+            stopped_by_user=not state.get("running", True),
         ),
     )
     return requests_sent, countries_processed, like_limit_exceeded
 
 
-async def _start_status(callback_query, bot, user_id, state, text) -> None:
-    await callback_query.message.edit_text(text, reply_markup=ALL_COUNTRIES_STOP_MARKUP, parse_mode="HTML")
-    state["status_message_id"] = callback_query.message.message_id
-    await pin_status(bot, user_id, state, callback_query.message.message_id)
+async def run_all_countries(user_id, state: dict, bot, get_current_account,
+                             account_name: str | None = None):
+    token = await get_current_account(user_id)
+    return await run_all_countries_token(user_id, state, bot, token, account_name or "Current")
 
 
 async def handle_all_countries_callback(
     callback_query, state, bot, user_id,
-    get_current_account, get_tokens, start_markup,
+    get_current_account, get_tokens, set_current_account,
+    run_all_countries, start_markup,
 ):
     data = callback_query.data
 
@@ -220,13 +275,12 @@ async def handle_all_countries_callback(
             await callback_query.answer()
             return True
         account_lines = "\n".join(
-            f"{idx + 1}. {html.escape(t.get('name', f'Account {idx + 1}'))}" for idx, t in enumerate(tokens)
+            f"{i+1}. {t.get('name', f'Account {i+1}')}" for i, t in enumerate(tokens)
         )
         await callback_query.message.edit_text(
             f"You chose to run All Countries for ALL accounts. Press Confirm to proceed.\n\n"
             f"Accounts to process:\n{account_lines}",
             reply_markup=ALL_COUNTRIES_ALL_CONFIRM_MARKUP,
-            parse_mode="HTML",
         )
         state["pending_allcountries_all"] = True
         await callback_query.answer()
@@ -236,49 +290,64 @@ async def handle_all_countries_callback(
         if not state.get("pending_allcountries_all"):
             await callback_query.answer("Nothing to confirm.")
             return True
-        state.pop("pending_allcountries_all", None)
-        await callback_query.answer("Starting…")
         tokens = await get_tokens(user_id)
         if not tokens:
             await callback_query.message.edit_text("No accounts found.", reply_markup=start_markup)
+            await callback_query.answer()
+            state.pop("pending_allcountries_all", None)
             return True
-        per_account_requests_sent = []
-        total_countries = total_requests = 0
+        per_account_sent = []
+        total_countries = 0
+        total_requests = 0
         like_limit_exceeded = False
         for idx, token_info in enumerate(tokens):
             account_name = token_info.get("name", f"Account {idx + 1}")
-            state["running"] = True
-            state["finalized"] = False
-            await _start_status(
-                callback_query, bot, user_id, state,
-                f"Account {idx + 1}: {html.escape(account_name)}\nStarting All Countries feature...",
+            token = token_info["token"]
+            state.update({"running": True, "finalized": False})
+            await callback_query.message.edit_text(
+                f"Account {idx+1}: {html.escape(account_name)}\nStarting All Countries feature...",
+                reply_markup=ALL_COUNTRIES_STOP_MARKUP, parse_mode="HTML",
             )
-            requests_sent, countries_processed, like_limit = await run_all_countries_token(
-                user_id, state, bot, token_info["token"], account_name
+            state["status_message_id"] = callback_query.message.message_id
+            state["pinned_message_id"] = callback_query.message.message_id
+            try:
+                await bot.pin_chat_message(chat_id=user_id, message_id=state["pinned_message_id"])
+            except Exception:
+                pass
+            sent, countries, like_limit = await run_all_countries_token(
+                user_id, state, bot, token, account_name
             )
-            per_account_requests_sent.append(requests_sent)
-            total_countries = max(total_countries, countries_processed)
-            total_requests += requests_sent
-            like_limit_exceeded = like_limit_exceeded or like_limit
-            await unpin_status(bot, user_id, state)
+            per_account_sent.append(sent)
+            total_countries = max(total_countries, countries)
+            total_requests += sent
+            if like_limit:
+                like_limit_exceeded = True
+            try:
+                await bot.unpin_chat_message(chat_id=user_id, message_id=state["pinned_message_id"])
+            except Exception:
+                pass
+            state["pinned_message_id"] = None
             if not state.get("running"):
                 break
-        state["running"] = False
-        state["finalized"] = True
-        summary_text = (
-            f"Total Accounts: {len(per_account_requests_sent)}\n"
+
+        summary = (
+            f"Total Accounts: {len(per_account_sent)}\n"
             f"Countries: {total_countries}\n"
             f"Requests sent successfully ({total_requests})\n"
-            f"({' | '.join(str(x) for x in per_account_requests_sent)})"
+            f"({' | '.join(str(x) for x in per_account_sent)})"
         )
         if like_limit_exceeded:
-            summary_text += "\nLike limit exceeded."
-        await callback_query.message.edit_text(summary_text, reply_markup=start_markup)
+            summary += "\nLike limit exceeded."
+        await callback_query.message.edit_text(summary, reply_markup=start_markup)
+        await callback_query.answer()
+        state.pop("pending_allcountries_all", None)
         return True
 
     if data == "allcountries_cancel":
         state.pop("pending_allcountries_all", None)
-        await callback_query.message.edit_text("All Countries operation cancelled.", reply_markup=start_markup)
+        await callback_query.message.edit_text(
+            "All Countries operation cancelled.", reply_markup=start_markup
+        )
         await callback_query.answer("Cancelled.")
         return True
 
@@ -286,22 +355,35 @@ async def handle_all_countries_callback(
         if state.get("running"):
             await callback_query.answer("Another process is already running!")
             return True
-        await callback_query.answer("Starting…")
         tokens = await get_tokens(user_id)
         current_token = await get_current_account(user_id)
-        account_name = next((t.get("name", "Current") for t in tokens if t["token"] == current_token), "Current")
-        state.update({"running": True, "finalized": False})
-        await _start_status(
-            callback_query, bot, user_id, state,
-            f"Account: {html.escape(account_name)}\nStarting All Countries feature...",
+        account_name = next(
+            (t.get("name", "Current") for t in tokens if t["token"] == current_token), "Current"
         )
+        state.update({"running": True, "finalized": False})
+        await callback_query.message.edit_text(
+            f"Account: {html.escape(account_name)}\nStarting All Countries feature...",
+            reply_markup=ALL_COUNTRIES_STOP_MARKUP, parse_mode="HTML",
+        )
+        state["status_message_id"] = callback_query.message.message_id
+        state["pinned_message_id"] = callback_query.message.message_id
+        try:
+            await bot.pin_chat_message(chat_id=user_id, message_id=state["pinned_message_id"])
+        except Exception:
+            pass
         await run_all_countries_token(user_id, state, bot, current_token, account_name)
-        await unpin_status(bot, user_id, state)
+        pin_id = state.get("pinned_message_id")
+        if pin_id:
+            try:
+                await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
+            except Exception:
+                pass
+            state["pinned_message_id"] = None
         state["running"] = False
         state["finalized"] = True
         return True
 
-    if data == "allcountries_stop":
+    if data == "stop":
         if not state.get("running"):
             await callback_query.answer("All Countries is not running!")
             return True
@@ -310,7 +392,13 @@ async def handle_all_countries_callback(
             return True
         state["finalized"] = True
         state["running"] = False
-        await unpin_status(bot, user_id, state)
+        pin_id = state.get("pinned_message_id")
+        if pin_id:
+            try:
+                await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
+            except Exception:
+                pass
+            state["pinned_message_id"] = None
         await callback_query.answer("Stopped.")
         return True
 

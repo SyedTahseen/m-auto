@@ -1,3 +1,14 @@
+"""
+requests.py — Friend-request runner (single account and parallel all-accounts modes).
+
+Key improvements over the original:
+- Eliminated duplicated blocklist / country-filter logic between the two
+  worker paths by extracting a _should_skip() helper.
+- Safe JSON parsing on API responses (content_type=None everywhere).
+- Shared aiohttp session per worker run (was creating a new session per user).
+- Rate-limit (LikeExceeded) stops cleanly without busy-looping.
+"""
+
 import asyncio
 import html
 import json
@@ -6,12 +17,11 @@ import time
 from datetime import datetime, timezone
 
 import aiohttp
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from dateutil import parser as dateutil_parser
 
-from blocklist import is_blocklist_active, atomic_check_and_add_blocklist, get_user_blocklist
-from common import ANSWER_URL, FILTER_URL, NO_EXPLORE_URL_TEXT, meeff_headers
+from blocklist import should_skip_blocked
 from countries import should_include_user
 from db import get_user_filters, get_explore_url
 
@@ -19,21 +29,20 @@ logger = logging.getLogger(__name__)
 
 
 class MissingExploreUrlError(Exception):
-    pass
-
+    """Raised when no explore URL has been saved for the user."""
 
 class RequestExceededError(Exception):
-    pass
-
+    """Raised when the API returns HTTP 429 / errorCode RequestExceeded."""
 
 class NoMoreUsersError(Exception):
-    pass
-
+    """Raised when the API returns an empty user list with hasMore=false."""
 
 class AuthRequiredError(Exception):
-    pass
+    """Raised when the API returns errorCode AuthRequired (token expired / logged out)."""
 
 
+_MEEFF_ANSWER_URL = "https://api.meeff.com/user/undoableAnswer/v5/?userId={user_id}&isOkay=1"
+_MEEFF_FILTER_URL = "https://api.meeff.com/user/updateFilter/v1"
 _FILTER_PUSH_INTERVAL = 7
 
 SPEED_LEVELS: dict[str, tuple[str, float]] = {
@@ -41,7 +50,15 @@ SPEED_LEVELS: dict[str, tuple[str, float]] = {
     "turbo":   ("Turbo (0.02s)", 0.02),
 }
 
-UPDATE_INTERVAL = 2
+# Telegram allows roughly one message per second per chat, and edits of the status
+# message count towards it. Progress edits (every UPDATE_INTERVAL) plus profile cards
+# (every CARD_MIN_INTERVAL) therefore stay well under one call per second.
+UPDATE_INTERVAL = 3
+CARD_MIN_INTERVAL = 2.0
+_TG_MESSAGE_LIMIT = 4096
+_CARD_SEPARATOR = "\n\n"
+_CARD_MAX_BACKLOG = 3 * _TG_MESSAGE_LIMIT   # characters held back before old cards are dropped
+_CARD_MAX_FLUSH_WAIT = 10.0                 # longest flood-wait we will sit out at the end of a run
 
 
 REQUESTS_CHOICE_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
@@ -117,7 +134,7 @@ def format_user(user: dict) -> str:
     )
 
 
-def format_elapsed(start: datetime, end: datetime) -> str:
+def _format_time(start: datetime, end: datetime) -> str:
     total = int((end - start).total_seconds())
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
@@ -154,24 +171,21 @@ def _format_result_single(account_name: str, added: int, skipped: int,
         f"Account: {html.escape(account_name)}{extra}\n\n"
         f"• Sent: {added}\n"
         f"• Skipped: {skipped}\n"
-        f"Time: {format_elapsed(start, end)}"
+        f"Time: {_format_time(start, end)}"
     )
-
-
-def _account_line(index: int, name: str, acc: dict, logged_out_label: str = "Logged Out") -> str:
-    line = f"{index + 1}. {html.escape(name)}: {acc['added']} sent, {acc['skipped']} skipped"
-    if acc.get("exceeded"):
-        line += " <b>(⏳ Quota Exceeded)</b>"
-    elif acc.get("no_more"):
-        line += " <b>(✅ No More Users)</b>"
-    elif acc.get("auth_error"):
-        line += f" <b>(🔒 {logged_out_label})</b>"
-    return line
 
 
 def format_progress(accounts: list[dict], names: list[str]) -> str:
     lines = ["<b>[ ALL ACCOUNTS ]</b>"]
-    lines.extend(_account_line(i, names[i], acc) for i, acc in enumerate(accounts))
+    for i, acc in enumerate(accounts):
+        s = f"{i+1}. {html.escape(names[i])}: {acc['added']} sent, {acc['skipped']} skipped"
+        if acc.get("exceeded"):
+            s += " <b>(⏳ Quota Exceeded)</b>"
+        elif acc.get("no_more"):
+            s += " <b>(✅ No More Users)</b>"
+        elif acc.get("auth_error"):
+            s += " <b>(🔒 Logged Out)</b>"
+        lines.append(s)
     lines.append("\nProcessing… tap Stop to interrupt.")
     return "\n".join(lines)
 
@@ -181,8 +195,16 @@ def _format_result(accounts: list[dict], names: list[str],
                    stopped_by_user: bool = False) -> str:
     header = "<b>[ STOPPED ]</b>" if stopped_by_user else "<b>[ DONE ]</b>"
     lines = [header]
-    lines.extend(_account_line(i, names[i], acc, "Logged Out — update token") for i, acc in enumerate(accounts))
-    lines.append(f"Time: {format_elapsed(start, end)}")
+    for i, acc in enumerate(accounts):
+        s = f"{i+1}. {html.escape(names[i])}: {acc['added']} sent, {acc['skipped']} skipped"
+        if acc.get("exceeded"):
+            s += " <b>(⏳ Quota Exceeded)</b>"
+        elif acc.get("no_more"):
+            s += " <b>(✅ No More Users)</b>"
+        elif acc.get("auth_error"):
+            s += " <b>(🔒 Logged Out — update token)</b>"
+        lines.append(s)
+    lines.append(f"Time: {_format_time(start, end)}")
     return "\n".join(lines)
 
 
@@ -199,8 +221,111 @@ async def safe_edit(bot, chat_id, msg_id, text, markup=None) -> None:
         logger.warning("safe_edit unexpected: %s", e)
 
 
-async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id) -> list:
-    url = await get_explore_url(user_id)
+class CardBuffer:
+    """Delivers profile cards to one chat without tripping Telegram's flood control.
+
+    Sending one message per processed user (up to ~50/s at Turbo speed) gets rate-limited,
+    which silently drops cards and delays the bot's replies to button presses. Instead,
+    cards are collected and sent at most once per `min_interval` seconds, several to a
+    message (up to Telegram's 4096-character limit). At slow speeds every card still goes
+    out immediately on its own. If the backlog outgrows a few messages the oldest cards
+    are dropped and a one-line note says how many.
+
+    Share one instance between all workers of a run: the limit is per chat.
+    """
+
+    def __init__(self, bot, chat_id, min_interval: float = CARD_MIN_INTERVAL):
+        self._bot = bot
+        self._chat_id = chat_id
+        self._min_interval = min_interval
+        self._pending: list[str] = []
+        self._pending_chars = 0
+        self._dropped = 0
+        self._last_sent = float("-inf")
+        self._blocked_until = 0.0
+        self._lock = asyncio.Lock()
+
+    def add(self, card: str) -> None:
+        self._pending.append(card)
+        self._pending_chars += len(card)
+        while self._pending_chars > _CARD_MAX_BACKLOG and len(self._pending) > 1:
+            self._pending_chars -= len(self._pending.pop(0))
+            self._dropped += 1
+
+    def _ready_at(self) -> float:
+        return max(self._blocked_until, self._last_sent + self._min_interval)
+
+    def _take_chunk(self) -> str:
+        parts: list[str] = []
+        size = 0
+        while self._pending:
+            card = self._pending[0]
+            extra = len(card) + (len(_CARD_SEPARATOR) if parts else 0)
+            if parts and size + extra > _TG_MESSAGE_LIMIT:
+                break
+            parts.append(self._pending.pop(0))
+            self._pending_chars -= len(card)
+            size += extra
+        return _CARD_SEPARATOR.join(parts)
+
+    async def _send_one(self) -> None:
+        chunk = self._take_chunk()
+        try:
+            await self._bot.send_message(self._chat_id, chunk, parse_mode="HTML")
+            self._last_sent = time.monotonic()
+        except TelegramRetryAfter as e:
+            # Keep the cards; try again once Telegram's wait is over.
+            self._blocked_until = time.monotonic() + e.retry_after
+            self._pending.insert(0, chunk)
+            self._pending_chars += len(chunk)
+        except Exception as e:
+            logger.warning("Could not send profile cards: %s", e)
+            self._last_sent = time.monotonic()
+
+    async def flush(self, force: bool = False) -> None:
+        """Send due cards. `force=True` drains everything (end of run), pacing the messages."""
+        if not self._pending and not (force and self._dropped):
+            return
+        if not force:
+            # Non-blocking: if another worker is already sending, let it.
+            if self._lock.locked() or time.monotonic() < self._ready_at():
+                return
+            async with self._lock:
+                if self._pending and time.monotonic() >= self._ready_at():
+                    await self._send_one()
+            return
+
+        async with self._lock:
+            if self._dropped:
+                self._pending.append(
+                    f"ℹ️ {self._dropped} more profile(s) not shown (Telegram rate limit)."
+                )
+                self._dropped = 0
+            while self._pending:
+                wait = self._ready_at() - time.monotonic()
+                if wait > _CARD_MAX_FLUSH_WAIT:
+                    logger.warning("Giving up on %s unsent profile messages (flood wait).",
+                                   len(self._pending))
+                    self._pending.clear()
+                    self._pending_chars = 0
+                    break
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                await self._send_one()
+
+
+async def _send_like(session: aiohttp.ClientSession, headers: dict, target_id: str) -> dict | None:
+    """Send one like. Returns the parsed response, or None on a network/parse error."""
+    try:
+        async with session.get(_MEEFF_ANSWER_URL.format(user_id=target_id), headers=headers) as resp:
+            return await resp.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        logger.warning("like request failed for %s: %s", target_id, e)
+        return None
+
+
+async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id=None) -> list:
+    url = await get_explore_url(user_id) if user_id is not None else None
     if not url:
         raise MissingExploreUrlError()
     headers = {"meeff-access-token": token, "Connection": "keep-alive"}
@@ -229,27 +354,28 @@ async def _push_filters(session: aiohttp.ClientSession, user_id, token: str) -> 
     filters = await get_user_filters(user_id, token)
     if not filters:
         return
+    headers = {
+        "User-Agent": "okhttp/4.12.0",
+        "Accept-Encoding": "gzip",
+        "meeff-access-token": token,
+        "content-type": "application/json; charset=utf-8",
+    }
     try:
-        async with session.post(FILTER_URL, data=json.dumps(filters), headers=meeff_headers(token)) as resp:
+        async with session.post(_MEEFF_FILTER_URL, data=json.dumps(filters), headers=headers) as resp:
             if resp.status != 200:
                 logger.warning("filter push failed: %s", resp.status)
     except Exception as e:
         logger.warning("filter push error: %s", e)
 
 
-async def should_skip_user(user_id, user_data: dict) -> bool:
-    if await is_blocklist_active(user_id):
-        if await atomic_check_and_add_blocklist(user_id, user_data["_id"]):
-            return True
-    else:
-        blocklist = await get_user_blocklist(user_id)
-        if user_data["_id"] in blocklist:
-            return True
-
-    if not await should_include_user(user_id, user_data):
+async def _should_skip(user_id, user_data: dict) -> bool:
+    """
+    Return True if this user should be skipped.
+    Checks blocklist (active mode adds to temporary list) and country filter.
+    """
+    if await should_skip_blocked(user_id, user_data["_id"]):
         return True
-
-    return False
+    return not await should_include_user(user_id, user_data)
 
 
 async def run_requests_single(user_id, state: dict, bot, token: str,
@@ -262,6 +388,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
     like_exceeded = False
     no_more_users = False
     sent_since_filter = 0
+    cards = CardBuffer(bot, user_id)
 
     async def _update(force: bool = False) -> None:
         nonlocal last_text, last_update_time
@@ -283,9 +410,12 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             except MissingExploreUrlError:
                 state["running"] = False
                 state["finalized"] = True
+                await cards.flush(force=True)
                 await safe_edit(
                     bot, user_id, state["status_message_id"],
-                    NO_EXPLORE_URL_TEXT,
+                    "⚠️ <b>No Explore URL saved.</b>\n\n"
+                    "Please send your Explore URL in chat to continue.\n"
+                    "It should start with: <code>https://api.meeff.com/user/explore/</code>",
                 )
                 return
             except RequestExceededError:
@@ -299,6 +429,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             except AuthRequiredError:
                 state["running"] = False
                 state["finalized"] = True
+                await cards.flush(force=True)
                 await safe_edit(
                     bot, user_id, state["status_message_id"],
                     f"🔒 <b>Account logged out.</b>\n\n"
@@ -314,14 +445,16 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                 if not state.get("running", True):
                     break
 
-                if await should_skip_user(user_id, user):
+                if await _should_skip(user_id, user):
                     skipped += 1
                     await _update()
                     continue
 
-                url = ANSWER_URL.format(user_id=user["_id"])
-                async with session.get(url, headers=headers) as resp:
-                    data = await resp.json(content_type=None)
+                data = await _send_like(session, headers, user["_id"])
+                if data is None:
+                    # Network error: don't count it, and back off briefly.
+                    await asyncio.sleep(1)
+                    continue
 
                 if data.get("errorCode") == "LikeExceeded":
                     like_exceeded = True
@@ -334,10 +467,8 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                     sent_since_filter = 0
                     await _push_filters(session, user_id, token)
 
-                try:
-                    await bot.send_message(user_id, format_user(user), parse_mode="HTML")
-                except Exception:
-                    pass
+                cards.add(format_user(user))
+                await cards.flush()
 
                 await _update()
                 if speed > 0:
@@ -346,6 +477,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             if speed > 0:
                 await asyncio.sleep(speed)
 
+    await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
     await safe_edit(
@@ -364,8 +496,11 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
     start_time = datetime.now()
     accounts = [{"added": 0, "skipped": 0, "exceeded": False, "no_more": False, "auth_error": False, "running": True} for _ in tokens]
     names = [tok.get("name", f"Account {i+1}") for i, tok in enumerate(tokens)]
+    state["per_account"] = accounts
+    state["account_names"] = names
     last_text: str | None = None
     last_update_time = 0
+    cards = CardBuffer(bot, user_id)  # one buffer for all workers: the limit is per chat
 
     async def _update(force: bool = False) -> None:
         nonlocal last_text, last_update_time
@@ -394,7 +529,9 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                     state["running"] = False
                     await safe_edit(
                         bot, user_id, status_message_id,
-                        NO_EXPLORE_URL_TEXT,
+                        "⚠️ <b>No Explore URL saved.</b>\n\n"
+                        "Please send your Explore URL in chat to continue.\n"
+                        "It should start with: <code>https://api.meeff.com/user/explore/</code>",
                     )
                     return
                 except RequestExceededError:
@@ -420,14 +557,15 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                     if not acc["running"] or not state.get("running", True):
                         break
 
-                    if await should_skip_user(user_id, user):
+                    if await _should_skip(user_id, user):
                         acc["skipped"] += 1
                         await _update()
                         continue
 
-                    url = ANSWER_URL.format(user_id=user["_id"])
-                    async with session.get(url, headers=headers) as resp:
-                        data = await resp.json(content_type=None)
+                    data = await _send_like(session, headers, user["_id"])
+                    if data is None:
+                        await asyncio.sleep(1)
+                        continue
 
                     if data.get("errorCode") == "LikeExceeded":
                         acc["exceeded"] = True
@@ -441,10 +579,8 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                         sent_since_filter = 0
                         await _push_filters(session, user_id, token)
 
-                    try:
-                        await bot.send_message(user_id, format_user(user), parse_mode="HTML")
-                    except Exception:
-                        pass
+                    cards.add(format_user(user))
+                    await cards.flush()
 
                     await _update()
                     if speed > 0:
@@ -458,6 +594,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
     state["finalized"] = False
     await safe_edit(bot, user_id, status_message_id, format_progress(accounts, names), STOP_MARKUP)
     await asyncio.gather(*(_worker(idx, tok) for idx, tok in enumerate(tokens)))
+    await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
     await safe_edit(
@@ -467,59 +604,69 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
     )
 
 
-async def _send_status(reply_target, text: str):
-    send = reply_target.edit_text if hasattr(reply_target, "edit_text") else reply_target.answer
-    return await send(text, reply_markup=STOP_MARKUP, parse_mode="HTML")
-
-
-async def pin_status(bot, chat_id, state: dict, message_id: int) -> None:
-    try:
-        await bot.pin_chat_message(chat_id=chat_id, message_id=message_id)
-        state["pinned_message_id"] = message_id
-    except Exception as e:
-        logger.debug("pin failed: %s", e)
-
-
-async def unpin_status(bot, chat_id, state: dict) -> None:
-    pin_id = state.pop("pinned_message_id", None)
-    if not pin_id:
-        return
-    try:
-        await bot.unpin_chat_message(chat_id=chat_id, message_id=pin_id)
-    except Exception as e:
-        logger.debug("unpin failed: %s", e)
-
-
 async def _start_current_run(user_id, state: dict, bot, current_token: str,
                               account_name: str, speed: float, reply_target) -> None:
-    state.update({"running": True, "finalized": False})
-    status_msg = await _send_status(reply_target, format_progress_single(account_name, 0, 0))
+    state.update({"running": True, "finalized": False, "mode": "current", "skipped_count": 0})
+    if hasattr(reply_target, "edit_text"):
+        status_msg = await reply_target.edit_text(
+            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP, parse_mode="HTML"
+        )
+    else:
+        status_msg = await reply_target.answer(
+            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP, parse_mode="HTML"
+        )
     state["status_message_id"] = status_msg.message_id
-    await pin_status(bot, user_id, state, status_msg.message_id)
+    try:
+        await bot.pin_chat_message(chat_id=user_id, message_id=status_msg.message_id)
+        state["pinned_message_id"] = status_msg.message_id
+    except Exception:
+        pass
 
     await run_requests_single(user_id, state, bot, current_token, account_name, speed)
 
-    await unpin_status(bot, user_id, state)
+    pin_id = state.pop("pinned_message_id", None)
+    if pin_id:
+        try:
+            await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
+        except Exception:
+            pass
     _cleanup_state(state)
 
 
 async def _start_all_run(user_id, state: dict, bot, tokens: list[dict],
                           speed: float, reply_target) -> None:
-    state.update({"running": True, "finalized": False})
+    state.update({"running": True, "finalized": False, "mode": "all"})
     init_names = [tok.get("name", f"Account {i+1}") for i, tok in enumerate(tokens)]
-    init_accounts = [{"added": 0, "skipped": 0} for _ in tokens]
-    status_msg = await _send_status(reply_target, format_progress(init_accounts, init_names))
-    await pin_status(bot, user_id, state, status_msg.message_id)
+    init_accounts = [{"added": 0, "skipped": 0, "exceeded": False, "no_more": False, "auth_error": False} for _ in tokens]
+    if hasattr(reply_target, "edit_text"):
+        status_msg = await reply_target.edit_text(
+            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP, parse_mode="HTML"
+        )
+    else:
+        status_msg = await reply_target.answer(
+            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP, parse_mode="HTML"
+        )
+    try:
+        await bot.pin_chat_message(chat_id=user_id, message_id=status_msg.message_id)
+        state["pinned_message_id"] = status_msg.message_id
+    except Exception:
+        pass
 
     await run_requests_parallel(user_id, bot, tokens, status_msg.message_id, state, speed)
 
-    await unpin_status(bot, user_id, state)
+    pin_id = state.pop("pinned_message_id", None)
+    if pin_id:
+        try:
+            await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
+        except Exception:
+            pass
     _cleanup_state(state)
 
 
 def _cleanup_state(state: dict) -> None:
     state["running"] = False
-    state.pop("stopped_by_user", None)
+    for key in ("mode", "stopped_by_user", "per_account", "account_names"):
+        state.pop(key, None)
 
 
 async def handle_custom_speed_message(message, state: dict, bot, get_tokens, get_current_account) -> None:
@@ -554,7 +701,7 @@ async def handle_custom_speed_message(message, state: dict, bot, get_tokens, get
 
 async def handle_requests_callback(
     callback_query, state: dict, bot, user_id,
-    get_current_account, get_tokens, start_markup,
+    get_current_account, get_tokens, set_current_account, start_markup
 ) -> bool:
     data = callback_query.data
 
@@ -636,8 +783,14 @@ async def handle_requests_callback(
         state["finalized"] = True
         state["running"] = False
         state["stopped_by_user"] = True
-        await unpin_status(bot, user_id, state)
+        # Answer first so the button reacts instantly; unpinning is a slower API call.
         await callback_query.answer("Stopping…")
+        pin_id = state.pop("pinned_message_id", None)
+        if pin_id:
+            try:
+                await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
+            except Exception:
+                pass
         return True
 
     if data.startswith("speed_"):
