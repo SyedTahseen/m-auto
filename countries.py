@@ -5,12 +5,12 @@ Previously used a separate MongoDB collection. Now uses the country_filters
 table in the shared SQLite database via db.py helper functions.
 """
 
-import html
 import logging
 
 from aiogram import types
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
+import ui
 from db import get_country_filter, save_country_filter
 
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ def _format_status(doc: dict) -> str:
     return "\n".join([
         f"<b>Country Filter</b>  [{'ON' if enabled else 'OFF'}]",
         f"<b>Mode:</b> {mode_word}",
-        f"<b>Countries ({len(codes)}):</b> {html.escape(code_list)}",
+        f"<b>Countries ({len(codes)}):</b> {ui.esc(code_list)}",
         "",
         "Use <code>/countries PK US GB</code> to add/remove countries.",
     ])

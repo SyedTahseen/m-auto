@@ -11,6 +11,7 @@ from datetime import datetime
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
+import ui
 from db import set_token, set_info_card, set_user_filters, set_device_info
 from net import shared_session
 from device_info import random_device_info
@@ -19,22 +20,22 @@ from signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try
 logger = logging.getLogger(__name__)
 
 SPAMMER_MENU = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Back", callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
 ])
 SPAMMER_DONE_PHOTOS = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Done", callback_data="spammer_photos_done")],
-    [InlineKeyboardButton(text="Back", callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_photos_done")],
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
 ])
 SPAMMER_FINAL_DONE = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Done", callback_data="spammer_final_done")],
-    [InlineKeyboardButton(text="Back", callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
 ])
 
 def get_verify_markup():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Verify All", callback_data="spammer_verify_all")],
         [InlineKeyboardButton(text="Resend All", callback_data="spammer_resend_all")],
-        [InlineKeyboardButton(text="Done", callback_data="spammer_final_done")],
+        [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
         [InlineKeyboardButton(text="Back to Menu", callback_data="spammer_menu")]
     ])
 

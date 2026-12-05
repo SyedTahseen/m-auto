@@ -2,63 +2,46 @@
 signup.py — Account sign-up and sign-in flows.
 """
 
-import html
 import json
+import logging
 
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from dateutil import parser as dateutil_parser
-from datetime import datetime, timezone
 
+import ui
 from db import set_token, set_info_card, set_user_filters, get_user_filters, set_device_info
-from net import shared_session
 from device_info import random_device_info
+from net import shared_session
 
-
-def _time_ago(dt_str: str | None) -> str:
-    if not dt_str:
-        return "N/A"
-    try:
-        diff = datetime.now(timezone.utc) - dateutil_parser.isoparse(dt_str)
-        minutes = int(diff.total_seconds() // 60)
-        if minutes < 1:
-            return "just now"
-        if minutes < 60:
-            return f"{minutes} min ago"
-        hours = minutes // 60
-        if hours < 24:
-            return f"{hours} hr ago"
-        return f"{hours // 24} day(s) ago"
-    except Exception:
-        return "unknown"
+logger = logging.getLogger(__name__)
 
 
 def format_user_with_nationality(user: dict) -> str:
     """Format a user card including optional email/password/token credentials."""
-    last_active = _time_ago(user.get("recentAt"))
+    last_active = ui.time_ago(user.get("recentAt"))
 
     photos = " ".join(
-        f"<a href='{html.escape(url)}'>Photo</a>" for url in user.get("photoUrls", [])
+        f"<a href='{ui.esc(url)}'>Photo</a>" for url in user.get("photoUrls", [])
     )
     card = (
-        f"<b>Name:</b> {html.escape(str(user.get('name', 'N/A')))}\n"
-        f"<b>ID:</b> <code>{html.escape(str(user.get('_id', 'N/A')))}</code>\n"
-        f"<b>Description:</b> {html.escape(str(user.get('description', 'N/A')))}\n"
-        f"<b>Birth Year:</b> {html.escape(str(user.get('birthYear', 'N/A')))}\n"
-        f"<b>Nationality Code:</b> {html.escape(str(user.get('nationalityCode', 'N/A')))}\n"
-        f"<b>Platform:</b> {html.escape(str(user.get('platform', 'N/A')))}\n"
-        f"<b>Profile Score:</b> {html.escape(str(user.get('profileScore', 'N/A')))}\n"
-        f"<b>Distance:</b> {html.escape(str(user.get('distance', 'N/A')))} km\n"
-        f"<b>Language Codes:</b> {html.escape(', '.join(user.get('languageCodes', [])))}\n"
+        f"<b>Name:</b> {ui.esc(str(user.get('name', 'N/A')))}\n"
+        f"<b>ID:</b> <code>{ui.esc(str(user.get('_id', 'N/A')))}</code>\n"
+        f"<b>Description:</b> {ui.esc(str(user.get('description', 'N/A')))}\n"
+        f"<b>Birth Year:</b> {ui.esc(str(user.get('birthYear', 'N/A')))}\n"
+        f"<b>Nationality Code:</b> {ui.esc(str(user.get('nationalityCode', 'N/A')))}\n"
+        f"<b>Platform:</b> {ui.esc(str(user.get('platform', 'N/A')))}\n"
+        f"<b>Profile Score:</b> {ui.esc(str(user.get('profileScore', 'N/A')))}\n"
+        f"<b>Distance:</b> {ui.esc(str(user.get('distance', 'N/A')))} km\n"
+        f"<b>Language Codes:</b> {ui.esc(', '.join(user.get('languageCodes', [])))}\n"
         f"<b>Last Active:</b> {last_active}\n"
         f"Photos: {photos}"
     )
     if "email" in user:
-        card += f"\n<b>Email:</b> <code>{html.escape(user['email'])}</code>"
+        card += f"\n<b>Email:</b> <code>{ui.esc(user['email'])}</code>"
     if "password" in user:
-        card += f"\n<b>Password:</b> <code>{html.escape(user['password'])}</code>"
+        card += f"\n<b>Password:</b> <code>{ui.esc(user['password'])}</code>"
     if "token" in user:
-        card += f"\n<b>Token:</b> <code>{html.escape(user['token'])}</code>"
+        card += f"\n<b>Token:</b> <code>{ui.esc(user['token'])}</code>"
     return card
 
 SIGNUP_MENU = InlineKeyboardMarkup(inline_keyboard=[
@@ -71,15 +54,15 @@ VERIFY_BUTTON = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Verify Email", callback_data="signup_verify")]
 ])
 BACK_TO_SIGNUP = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Back", callback_data="signup_menu")]
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="signup_menu")]
 ])
 DONE_PHOTOS = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Done", callback_data="signup_photos_done")],
-    [InlineKeyboardButton(text="Back", callback_data="signup_menu")]
+    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="signup_photos_done")],
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="signup_menu")]
 ])
 RESEND_EMAIL_BUTTON = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="Resend Verification Email", callback_data="resend_email_verification")],
-    [InlineKeyboardButton(text="Back", callback_data="signup_menu")]
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="signup_menu")]
 ])
 
 user_signup_states = {}
@@ -406,7 +389,7 @@ async def meeff_upload_image(img_bytes):
                 upload_info = resp_json.get("data", {}).get("uploadImageInfoList", [{}])[0]
                 data = resp_json.get("data", {})
                 if not upload_info or not data:
-                    print("Meeff upload: missing upload_info or data.")
+                    logger.error("Meeff upload: missing upload_info or data.")
                     return None
                 upload_url = data.get("Host")
                 fields = {
@@ -422,7 +405,7 @@ async def meeff_upload_image(img_bytes):
                 }
                 for k, v in fields.items():
                     if v is None:
-                        print(f"Meeff S3 upload missing field: {k}")
+                        logger.error("Meeff S3 upload missing field: %s", k)
                         return None
                 form = aiohttp.FormData()
                 for k, v in fields.items():
@@ -432,10 +415,10 @@ async def meeff_upload_image(img_bytes):
                     if s3resp.status in (200, 204):
                         return upload_info.get("uploadImagePath")
                     else:
-                        print(f"S3 upload failed: {s3resp.status} {await s3resp.text()}")
+                        logger.error("S3 upload failed: %s %s", s3resp.status, await s3resp.text())
         return None
     except Exception as ex:
-        print(f"Photo upload failed: {ex}")
+        logger.error("Photo upload failed: %s", ex)
         return None
 
 async def try_signup(state):
@@ -504,7 +487,7 @@ async def accept_tos(meeff_user_id: str):
             async with session.post(url, json=payload, headers=headers) as resp:
                 return await resp.json(content_type=None)
     except Exception as ex:
-        print(f"TOS acceptance failed: {ex}")
+        logger.error("TOS acceptance failed: %s", ex)
         return {}
 
 async def try_signin(email, password, device_info=None, access_token=None):
@@ -552,7 +535,7 @@ async def verify_pending_device(access_token, pending_device_id):
             async with session.post(url, json=payload, headers=headers) as resp:
                 return await resp.json(content_type=None)
     except Exception as ex:
-        print(f"Pending device verification failed: {ex}")
+        logger.error("Pending device verification failed: %s", ex)
         return {"errorCode": "unknown", "errorMessage": "Verification request failed."}
 
 async def resend_verification_email(access_token):

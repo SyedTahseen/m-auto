@@ -14,16 +14,11 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import ui
 from db import get_current_account, get_user_filters, set_user_filters
-from net import shared_session
+from net import API_HEADERS, shared_session
 
 logger = logging.getLogger(__name__)
 
 MEEFF_FILTER_URL = "https://api.meeff.com/user/updateFilter/v1"
-FILTER_HEADERS = {
-    "User-Agent": "okhttp/4.12.0",
-    "Accept-Encoding": "gzip",
-    "content-type": "application/json; charset=utf-8",
-}
 
 NATIONALITY_COUNTRIES = [
     ("RU", "🇷🇺"), ("UA", "🇺🇦"), ("BY", "🇧🇾"), ("IR", "🇮🇷"), ("PH", "🇵🇭"),
@@ -42,7 +37,7 @@ def get_filter_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="Age", callback_data="filter_age"),
         ],
         [InlineKeyboardButton(text="Nationality", callback_data="filter_nationality")],
-        [InlineKeyboardButton(text="Back", callback_data="back_to_menu")],
+        [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="back_to_menu")],
     ])
 
 
@@ -51,7 +46,7 @@ def get_gender_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="All Gender", callback_data="filter_gender_all")],
         [InlineKeyboardButton(text="Male", callback_data="filter_gender_male")],
         [InlineKeyboardButton(text="Female", callback_data="filter_gender_female")],
-        [InlineKeyboardButton(text="Back", callback_data="filter_back")],
+        [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="filter_back")],
     ])
 
 
@@ -63,7 +58,7 @@ def get_age_keyboard() -> InlineKeyboardMarkup:
          for a in ages[i:i + max_per_row]]
         for i in range(0, len(ages), max_per_row)
     ]
-    rows.append([InlineKeyboardButton(text="Back", callback_data="filter_back")])
+    rows.append([InlineKeyboardButton(text=ui.BTN_BACK, callback_data="filter_back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -74,7 +69,7 @@ def get_nationality_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=f"{flag} {code}", callback_data=f"filter_nationality_{code}")]
             for code, flag in NATIONALITY_COUNTRIES
         ],
-        [InlineKeyboardButton(text="Back", callback_data="filter_back")],
+        [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="filter_back")],
     ])
 
 
@@ -172,7 +167,7 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
 
     await set_user_filters(user_id, token, filter_data)
 
-    headers = {**FILTER_HEADERS, "meeff-access-token": token}
+    headers = {**API_HEADERS, "meeff-access-token": token}
     async with shared_session() as session:
         async with session.post(MEEFF_FILTER_URL, data=json.dumps(filter_data), headers=headers) as resp:
             if resp.status == 200:

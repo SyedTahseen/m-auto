@@ -7,7 +7,7 @@ Fixes over the original:
 - Removed the hardcoded explore URL with a real user's latitude/longitude.
 - Eliminated duplicate fetch_users / run_requests implementations;
   lounge/chatroom/unsubscribe actions delegate to their own modules.
-- Status updates use the shared safe_edit helper to avoid TelegramBadRequest.
+- Status updates use the shared ui.safe_edit helper, which never raises.
 """
 
 import asyncio
@@ -59,25 +59,21 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
     account_lines: list[str] = []
 
     if not tokens:
-        try:
-            await bot.edit_message_text(
-                chat_id=user_id, message_id=status_message_id,
-                text=f"⚠️ <b>No accounts found.</b>\n\n{ui.NO_ACCOUNTS}",
-                reply_markup=aio_markup, parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        await ui.safe_edit(
+            bot,
+            chat_id=user_id, message_id=status_message_id,
+            text=f"⚠️ <b>No accounts found.</b>\n\n{ui.NO_ACCOUNTS}",
+            reply_markup=aio_markup, parse_mode="HTML",
+        )
         return
 
     async def _refresh_status(suffix: str = "") -> None:
         text = _overview(len(tokens), account_lines, suffix)
-        try:
-            await bot.edit_message_text(
-                chat_id=user_id, message_id=status_message_id,
-                text=text, reply_markup=_aio_processing_markup, parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        await ui.safe_edit(
+            bot,
+            chat_id=user_id, message_id=status_message_id,
+            text=text, reply_markup=_aio_processing_markup, parse_mode="HTML",
+        )
 
     headers_base = {"Connection": "keep-alive"}
     async with aiohttp.ClientSession() as session:
@@ -96,15 +92,13 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
                 try:
                     explore_url = await get_explore_url(user_id)
                     if not explore_url:
-                        try:
-                            await bot.edit_message_text(
-                                chat_id=user_id,
-                                message_id=status_message_id,
-                                text=ui.NO_EXPLORE_URL,
-                                parse_mode="HTML",
-                            )
-                        except Exception:
-                            pass
+                        await ui.safe_edit(
+                            bot,
+                            chat_id=user_id,
+                            message_id=status_message_id,
+                            text=ui.NO_EXPLORE_URL,
+                            parse_mode="HTML",
+                        )
                         return
                     async with session.get(explore_url, headers=headers) as resp:
                         if resp.status == 429:
@@ -161,15 +155,13 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
                 if limit_hit:
                     break
 
-    try:
-        await bot.edit_message_text(
-            chat_id=user_id, message_id=status_message_id,
-            text=_overview(len(tokens), account_lines, f"<b>Total Added:</b> {total_added}",
-                           head=ui.status_header("DONE")),
-            reply_markup=aio_markup, parse_mode="HTML",
-        )
-    except Exception:
-        pass
+    await ui.safe_edit(
+        bot,
+        chat_id=user_id, message_id=status_message_id,
+        text=_overview(len(tokens), account_lines, f"<b>Total Added:</b> {total_added}",
+                       head=ui.status_header("DONE")),
+        reply_markup=aio_markup, parse_mode="HTML",
+    )
 
 
 async def _run_for_all(user_id: int, bot, status_message_id: int, action_fn) -> None:
@@ -179,12 +171,10 @@ async def _run_for_all(user_id: int, bot, status_message_id: int, action_fn) -> 
 
     async def _refresh(suffix: str = "") -> None:
         text = _overview(len(tokens), lines, suffix)
-        try:
-            await bot.edit_message_text(
-                chat_id=user_id, message_id=status_message_id, text=text, parse_mode="HTML"
-            )
-        except Exception:
-            pass
+        await ui.safe_edit(
+            bot,
+            chat_id=user_id, message_id=status_message_id, text=text, parse_mode="HTML"
+        )
 
     for idx, token_info in enumerate(tokens):
         token = token_info["token"]
@@ -195,14 +185,12 @@ async def _run_for_all(user_id: int, bot, status_message_id: int, action_fn) -> 
         lines[-1] = _account_line(idx, name, "done")
         await _refresh()
 
-    try:
-        await bot.edit_message_text(
-            chat_id=user_id, message_id=status_message_id,
-            text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
-            reply_markup=aio_markup, parse_mode="HTML",
-        )
-    except Exception:
-        pass
+    await ui.safe_edit(
+        bot,
+        chat_id=user_id, message_id=status_message_id,
+        text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
+        reply_markup=aio_markup, parse_mode="HTML",
+    )
 
 
 async def _run_skip_all(user_id: int, bot, status_message_id: int) -> None:
@@ -210,13 +198,11 @@ async def _run_skip_all(user_id: int, bot, status_message_id: int) -> None:
     lines: list[str] = []
 
     async def _refresh() -> None:
-        try:
-            await bot.edit_message_text(
-                chat_id=user_id, message_id=status_message_id,
-                text=_overview(len(tokens), lines), parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        await ui.safe_edit(
+            bot,
+            chat_id=user_id, message_id=status_message_id,
+            text=_overview(len(tokens), lines), parse_mode="HTML",
+        )
 
     for idx, token_info in enumerate(tokens):
         token = token_info["token"]
@@ -227,14 +213,12 @@ async def _run_skip_all(user_id: int, bot, status_message_id: int) -> None:
         lines[-1] = _account_line(idx, name, "done")
         await _refresh()
 
-    try:
-        await bot.edit_message_text(
-            chat_id=user_id, message_id=status_message_id,
-            text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
-            reply_markup=aio_markup, parse_mode="HTML",
-        )
-    except Exception:
-        pass
+    await ui.safe_edit(
+        bot,
+        chat_id=user_id, message_id=status_message_id,
+        text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
+        reply_markup=aio_markup, parse_mode="HTML",
+    )
 
 
 async def aio_callback_handler(callback_query: types.CallbackQuery) -> None:

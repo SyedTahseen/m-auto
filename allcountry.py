@@ -13,9 +13,10 @@ from datetime import datetime
 import aiohttp
 
 import ui
+from net import API_HEADERS
 from blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
 from db import get_explore_url
-from requests import CardBuffer, UPDATE_INTERVAL, format_user, safe_edit
+from requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +41,10 @@ COUNTRIES = [
 
 REQUESTS_PER_COUNTRY = 2
 
-_BASE_HEADERS = {
-    "User-Agent": "okhttp/4.12.0",
-    "Accept-Encoding": "gzip",
-    "Content-Type": "application/json; charset=utf-8",
-}
 
 ALL_COUNTRIES_CHOICE_MARKUP = ui.scope_markup("allcountries")
 ALL_COUNTRIES_ALL_CONFIRM_MARKUP = ui.confirm_markup("allcountries")
 ALL_COUNTRIES_STOP_MARKUP = ui.stop_markup("stop")
-
-
-def _format_time_used(start: datetime, end: datetime) -> str:
-    total = int((end - start).total_seconds())
-    h, rem = divmod(total, 3600)
-    m, s = divmod(rem, 60)
-    if h:
-        return f"{h}h {m}m {s}s"
-    if m:
-        return f"{m}m {s}s"
-    return f"{s}s"
 
 
 def _format_progress(account_name: str, country_code: str,
@@ -79,7 +64,7 @@ def _format_result(account_name: str, total_added: int, countries_processed: int
     extra = f"\n<b>{ui.QUOTA_REACHED}</b>" if like_exceeded else ""
     return (
         f"{status}{extra}\n"
-        f"{ui.tree([('Sent', total_added), ('Countries', countries_processed), ('Time', _format_time_used(start, end))])}"
+        f"{ui.tree([('Sent', total_added), ('Countries', countries_processed), ('Time', format_duration(start, end))])}"
     )
 
 
@@ -141,13 +126,10 @@ async def run_all_countries_token(user_id, state: dict, bot,
     """
     start_time = datetime.now()
     if not token:
-        await bot.edit_message_text(
-            chat_id=user_id, message_id=state["status_message_id"],
-            text="No active account found. Please set an account before starting All Countries.",
-        )
+        await ui.safe_edit(bot, user_id, state["status_message_id"], ui.NO_ACTIVE_ACCOUNT)
         return 0, 0, False
 
-    headers = {**_BASE_HEADERS, "meeff-access-token": token}
+    headers = {**API_HEADERS, "meeff-access-token": token}
     requests_sent = 0
     countries_processed = 0
     like_limit_exceeded = False
@@ -164,7 +146,7 @@ async def run_all_countries_token(user_id, state: dict, bot,
 
             if users is None:
                 # No explore URL configured
-                await safe_edit(
+                await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
                     ui.NO_EXPLORE_URL,
                 )
@@ -198,7 +180,7 @@ async def run_all_countries_token(user_id, state: dict, bot,
                 now = time.monotonic()
                 if now - last_edit > UPDATE_INTERVAL:
                     last_edit = now
-                    await safe_edit(
+                    await ui.safe_edit(
                         bot, user_id, state["status_message_id"],
                         _format_progress(account_name, country_code, requests_sent, countries_processed),
                         ALL_COUNTRIES_STOP_MARKUP,
@@ -217,7 +199,7 @@ async def run_all_countries_token(user_id, state: dict, bot,
     await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
-    await safe_edit(
+    await ui.safe_edit(
         bot, user_id, state["status_message_id"],
         _format_result(
             account_name, requests_sent, countries_processed, start_time, end_time,

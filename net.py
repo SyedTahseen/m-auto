@@ -16,6 +16,13 @@ from typing import AsyncIterator
 
 import aiohttp
 
+# Headers every Meeff API call needs (the access token is added per request).
+API_HEADERS = {
+    "User-Agent": "okhttp/4.12.0",
+    "Accept-Encoding": "gzip",
+    "content-type": "application/json; charset=utf-8",
+}
+
 _session: aiohttp.ClientSession | None = None
 
 

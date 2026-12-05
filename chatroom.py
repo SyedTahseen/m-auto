@@ -8,23 +8,20 @@ import logging
 import aiohttp
 
 import ui
+from net import API_HEADERS
+from flow import Flow, handle_scope_callback
 
 logger = logging.getLogger(__name__)
 
 CHATROOM_URL = "https://api.meeff.com/chatroom/dashboard/v1"
 MORE_CHATROOMS_URL = "https://api.meeff.com/chatroom/more/v1"
 SEND_MESSAGE_URL = "https://api.meeff.com/chat/send/v2"
-_HEADERS = {
-    "User-Agent": "okhttp/4.12.0",
-    "Accept-Encoding": "gzip",
-    "content-type": "application/json; charset=utf-8",
-}
 
 
 async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
                           from_date: str | None = None) -> tuple[list, str | None]:
     """Fetch one page of chatrooms. Returns (rooms, next_from_date)."""
-    headers = {**_HEADERS, "meeff-access-token": token}
+    headers = {**API_HEADERS, "meeff-access-token": token}
     if from_date is None:
         params = {"locale": "en"}
         async with session.get(CHATROOM_URL, params=params, headers=headers) as resp:
@@ -42,9 +39,9 @@ async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
     return data.get("rooms", []), data.get("next")
 
 
-async def _send_message(session: aiohttp.ClientSession, token: str,
+async def send_chat_message(session: aiohttp.ClientSession, token: str,
                         chatroom_id: str, message: str) -> bool:
-    headers = {**_HEADERS, "meeff-access-token": token}
+    headers = {**API_HEADERS, "meeff-access-token": token}
     payload = {"chatRoomId": chatroom_id, "message": message, "locale": "en"}
     async with session.post(SEND_MESSAGE_URL, json=payload, headers=headers) as resp:
         if resp.status != 200:
@@ -60,7 +57,7 @@ async def _handle_chatroom(session: aiohttp.ClientSession, token: str,
     success = True
     # Sequential on purpose: several messages to one chatroom must arrive in the order given.
     for msg in messages:
-        if not await _send_message(session, token, chatroom_id, msg.strip()):
+        if not await send_chat_message(session, token, chatroom_id, msg.strip()):
             success = False
     return success
 
@@ -90,17 +87,15 @@ async def send_message_to_everyone(token: str, messages,
             sent_count += sum(results)
 
             if bot and chat_id and status_message:
-                try:
-                    await bot.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=status_message.message_id,
-                        text=ui.progress_text(label, [
-                            ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
-                        ]),
-                        parse_mode="HTML",
-                    )
-                except Exception:
-                    pass
+                await ui.safe_edit(
+                    bot,
+                    chat_id=chat_id,
+                    message_id=status_message.message_id,
+                    text=ui.progress_text(label, [
+                        ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
+                    ]),
+                    parse_mode="HTML",
+                )
 
             logger.info("Sent messages to %s chatrooms.", len(rooms))
             if not next_from_date:
@@ -109,17 +104,15 @@ async def send_message_to_everyone(token: str, messages,
 
     logger.info("Finished chatroom send. Total: %s, sent: %s", total_chatrooms, sent_count)
     if bot and chat_id and status_message:
-        try:
-            await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=status_message.message_id,
-                text=ui.progress_text(label, [
-                    ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
-                ]),
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+        await ui.safe_edit(
+            bot,
+            chat_id=chat_id,
+            message_id=status_message.message_id,
+            text=ui.progress_text(label, [
+                ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
+            ]),
+            parse_mode="HTML",
+        )
     return sent_count
 
 
@@ -151,79 +144,13 @@ async def chatroom_command_handler(message, has_valid_access, get_current_accoun
     )
 
 
+CHATROOM_FLOW = Flow("chatroom", "Sending messages…", "Messages sent", "send the chatroom message", "Chatroom message", "pending_chatroom_message")
+
+
 async def handle_chatroom_callback(
     callback_query, state, bot, user_id,
     get_current_account, get_tokens, send_message_to_everyone_fn,
 ):
-    data = callback_query.data
-
-    if data == "chatroom_current":
-        await callback_query.answer(ui.PROCESSING)
-        token = await get_current_account(user_id)
-        tokens = await get_tokens(user_id)
-        account_name = next((t["name"] for t in tokens if t["token"] == token), "Unknown")
-        status_message = await callback_query.message.edit_text(
-            ui.account_status(account_name, "Sending messages…"), parse_mode="HTML"
-        )
-        messages = state.get("pending_chatroom_message", [])
-        sent_count = await send_message_to_everyone_fn(
-            token, messages, status_message=status_message, bot=bot, chat_id=user_id,
-            label=account_name,
-        )
-        await status_message.edit_text(
-            ui.account_status(account_name, f"Messages sent: {sent_count}"), parse_mode="HTML"
-        )
-        state.pop("pending_chatroom_message", None)
-        return True
-
-    if data == "chatroom_all":
-        await callback_query.answer()
-        tokens = await get_tokens(user_id)
-        await callback_query.message.edit_text(
-            ui.confirm_all_text("send the chatroom message", [t["name"] for t in tokens]),
-            reply_markup=ui.confirm_markup("chatroom"),
-            parse_mode="HTML",
-        )
-        state["chatroom_send_type"] = "chatroom_all"
-        return True
-
-    if data == "chatroom_confirm":
-        await callback_query.answer(ui.PROCESSING)
-        messages = state.get("pending_chatroom_message", [])
-        status_message = await callback_query.message.edit_text("Sending messages…")
-        tokens = await get_tokens(user_id)
-        if not tokens:
-            await status_message.edit_text(ui.NO_ACCOUNTS)
-            return True
-        per_account_counts = []
-        total_sent = 0
-        for idx, token_info in enumerate(tokens):
-            account_name = token_info.get("name", f"Account {idx + 1}")
-            await status_message.edit_text(
-                ui.account_status(account_name, "Sending messages…"), parse_mode="HTML"
-            )
-            sent_count = await send_message_to_everyone_fn(
-                token_info["token"], messages, status_message=status_message, bot=bot,
-                chat_id=user_id, label=account_name,
-            )
-            per_account_counts.append(sent_count)
-            total_sent += sent_count
-            await status_message.edit_text(
-                ui.account_status(account_name, f"Messages sent: {sent_count}"), parse_mode="HTML"
-            )
-        await status_message.edit_text(
-            ui.multi_summary(len(tokens), f"Messages sent: {total_sent}", per_account_counts),
-            parse_mode="HTML",
-        )
-        state.pop("chatroom_send_type", None)
-        state.pop("pending_chatroom_message", None)
-        return True
-
-    if data == "chatroom_cancel":
-        await callback_query.answer(ui.CANCELLED)
-        state.pop("chatroom_send_type", None)
-        state.pop("pending_chatroom_message", None)
-        await callback_query.message.edit_text(ui.cancelled("Chatroom message"))
-        return True
-
-    return False
+    return await handle_scope_callback(
+        CHATROOM_FLOW, callback_query, state, bot, user_id, get_current_account, get_tokens, send_message_to_everyone_fn
+    )

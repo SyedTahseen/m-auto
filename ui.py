@@ -19,8 +19,14 @@ process them and are never changed by this module.
 """
 
 import html
+import logging
+from datetime import datetime, timezone
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from dateutil import parser as dateutil_parser
+
+logger = logging.getLogger(__name__)
 
 
 def esc(value) -> str:
@@ -170,3 +176,45 @@ def progress_text(label: str | None, items: list[tuple[str, object]]) -> str:
     """Progress block for a running job: optional account line plus a tree of counters (HTML)."""
     body = tree(items)
     return f"<b>Account:</b> {esc(label)}\n{body}" if label else body
+
+
+# ── Formatting ───────────────────────────────────────────────────────────────
+
+def time_ago(dt_str: str | None) -> str:
+    """'5 min ago' for an ISO timestamp (or 'N/A' / 'unknown')."""
+    if not dt_str:
+        return "N/A"
+    try:
+        diff = datetime.now(timezone.utc) - dateutil_parser.isoparse(dt_str)
+        minutes = int(diff.total_seconds() // 60)
+        if minutes < 1:
+            return "just now"
+        if minutes < 60:
+            return f"{minutes} min ago"
+        hours = minutes // 60
+        if hours < 24:
+            return f"{hours} hr ago"
+        return f"{hours // 24} day(s) ago"
+    except Exception:
+        return "unknown"
+
+
+# ── Safe message editing ─────────────────────────────────────────────────────
+
+async def safe_edit(bot, chat_id, message_id, text, reply_markup=None, parse_mode="HTML") -> None:
+    """Edit a message, never raising.
+
+    Progress updates race with the user pressing buttons, deleted messages and Telegram's
+    flood control, none of which should interrupt the job being reported on. "Message is not
+    modified" (an identical edit) is expected and silent; anything else is logged.
+    """
+    try:
+        await bot.edit_message_text(
+            chat_id=chat_id, message_id=message_id, text=text,
+            reply_markup=reply_markup, parse_mode=parse_mode,
+        )
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            logger.warning("safe_edit: %s", e)
+    except Exception as e:
+        logger.warning("safe_edit unexpected: %s", e)

@@ -13,14 +13,14 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 
 import aiohttp
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup
-from dateutil import parser as dateutil_parser
 
 import ui
+from net import API_HEADERS
 from blocklist import should_skip_blocked
 from countries import should_include_user
 from db import get_user_filters, get_explore_url
@@ -75,26 +75,8 @@ def get_speed_markup(current_speed: str | None = None) -> InlineKeyboardMarkup:
     return ui.keyboard(buttons)
 
 
-def _time_ago(dt_str: str | None) -> str:
-    if not dt_str:
-        return "N/A"
-    try:
-        diff = datetime.now(timezone.utc) - dateutil_parser.isoparse(dt_str)
-        minutes = int(diff.total_seconds() // 60)
-        if minutes < 1:
-            return "just now"
-        if minutes < 60:
-            return f"{minutes} min ago"
-        hours = minutes // 60
-        if hours < 24:
-            return f"{hours} hr ago"
-        return f"{hours // 24} day(s) ago"
-    except Exception:
-        return "unknown"
-
-
 def format_user(user: dict) -> str:
-    last_active = _time_ago(user.get("recentAt"))
+    last_active = ui.time_ago(user.get("recentAt"))
     height = ui.esc(str(user.get("height", "N/A")))
     if "|" in height:
         h_val, h_unit = height.split("|", 1)
@@ -118,7 +100,7 @@ def format_user(user: dict) -> str:
     )
 
 
-def _format_time(start: datetime, end: datetime) -> str:
+def format_duration(start: datetime, end: datetime) -> str:
     total = int((end - start).total_seconds())
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
@@ -151,7 +133,7 @@ def _format_result_single(account_name: str, added: int, skipped: int,
         extra = ""
     return (
         f"{header}{extra}\n"
-        f"{ui.tree([('Sent', added), ('Skipped', skipped), ('Time', _format_time(start, end))])}"
+        f"{ui.tree([('Sent', added), ('Skipped', skipped), ('Time', format_duration(start, end))])}"
     )
 
 
@@ -179,21 +161,8 @@ def _format_result(accounts: list[dict], names: list[str],
                    stopped_by_user: bool = False) -> str:
     lines = [ui.status_header("STOPPED" if stopped_by_user else "DONE", "All Accounts")]
     lines.extend(_account_result_line(i, names[i], acc) for i, acc in enumerate(accounts))
-    lines.append(f"Time: {_format_time(start, end)}")
+    lines.append(f"Time: {format_duration(start, end)}")
     return "\n".join(lines)
-
-
-async def safe_edit(bot, chat_id, msg_id, text, markup=None) -> None:
-    try:
-        await bot.edit_message_text(
-            chat_id=chat_id, message_id=msg_id, text=text,
-            reply_markup=markup, parse_mode="HTML",
-        )
-    except TelegramBadRequest as e:
-        if "message is not modified" not in str(e):
-            logger.warning("safe_edit: %s", e)
-    except Exception as e:
-        logger.warning("safe_edit unexpected: %s", e)
 
 
 class CardBuffer:
@@ -329,12 +298,7 @@ async def _push_filters(session: aiohttp.ClientSession, user_id, token: str) -> 
     filters = await get_user_filters(user_id, token)
     if not filters:
         return
-    headers = {
-        "User-Agent": "okhttp/4.12.0",
-        "Accept-Encoding": "gzip",
-        "meeff-access-token": token,
-        "content-type": "application/json; charset=utf-8",
-    }
+    headers = {**API_HEADERS, "meeff-access-token": token}
     try:
         async with session.post(_MEEFF_FILTER_URL, data=json.dumps(filters), headers=headers) as resp:
             if resp.status != 200:
@@ -374,7 +338,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
         if force or (text != last_text and now - last_update_time > UPDATE_INTERVAL):
             last_text = text
             last_update_time = now
-            await safe_edit(bot, user_id, state["status_message_id"], text, STOP_MARKUP)
+            await ui.safe_edit(bot, user_id, state["status_message_id"], text, STOP_MARKUP)
 
     headers = {"meeff-access-token": token, "Connection": "keep-alive"}
     connector = aiohttp.TCPConnector(limit=10)
@@ -386,7 +350,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                 state["running"] = False
                 state["finalized"] = True
                 await cards.flush(force=True)
-                await safe_edit(
+                await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
                     ui.NO_EXPLORE_URL,
                 )
@@ -403,7 +367,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                 state["running"] = False
                 state["finalized"] = True
                 await cards.flush(force=True)
-                await safe_edit(
+                await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
                     ui.account_logged_out(account_name),
                 )
@@ -451,7 +415,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
     await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
-    await safe_edit(
+    await ui.safe_edit(
         bot, user_id, state["status_message_id"],
         _format_result_single(
             account_name, added, skipped, start_time, end_time,
@@ -482,12 +446,11 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
         if force or (text != last_text and now - last_update_time > UPDATE_INTERVAL):
             last_text = text
             last_update_time = now
-            await safe_edit(bot, user_id, status_message_id, text, STOP_MARKUP)
+            await ui.safe_edit(bot, user_id, status_message_id, text, STOP_MARKUP)
 
     async def _worker(idx: int, token_obj: dict) -> None:
         acc = accounts[idx]
         token = token_obj["token"]
-        name = names[idx]
         sent_since_filter = 0
         headers = {"meeff-access-token": token, "Connection": "keep-alive"}
         connector = aiohttp.TCPConnector(limit=10)
@@ -498,7 +461,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                 except MissingExploreUrlError:
                     acc["running"] = False
                     state["running"] = False
-                    await safe_edit(
+                    await ui.safe_edit(
                         bot, user_id, status_message_id,
                         ui.NO_EXPLORE_URL,
                     )
@@ -561,12 +524,12 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
         await _update(force=True)
 
     state["finalized"] = False
-    await safe_edit(bot, user_id, status_message_id, format_progress(accounts, names), STOP_MARKUP)
+    await ui.safe_edit(bot, user_id, status_message_id, format_progress(accounts, names), STOP_MARKUP)
     await asyncio.gather(*(_worker(idx, tok) for idx, tok in enumerate(tokens)))
     await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
-    await safe_edit(
+    await ui.safe_edit(
         bot, user_id, status_message_id,
         _format_result(accounts, names, start_time, end_time,
                        stopped_by_user=state.get("stopped_by_user", False)),

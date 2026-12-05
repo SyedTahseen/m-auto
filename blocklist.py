@@ -11,6 +11,7 @@ from aiogram import types
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import db
+import ui
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ BLOCKLIST_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
         InlineKeyboardButton(text="Disable", callback_data="blocklist_off"),
         InlineKeyboardButton(text="Clear Temp", callback_data="blocklist_clear"),
     ],
-    [InlineKeyboardButton(text="Back", callback_data="back_to_menu")],
+    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="back_to_menu")],
 ])
 
 
