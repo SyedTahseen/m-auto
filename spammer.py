@@ -155,7 +155,7 @@ async def spammer_message_handler(message: Message):
         state["stage"] = "finding_emails"
         checking_msg = await message.answer(
             f"Found {len(dot_variants)} possible Gmail dot-combinations for {email}.\n"
-            f"Checking which combinations are available (this may take a while)..."
+            f"Checking which combinations are available (this may take a while)…"
         )
         available_emails = await check_many_emails(dot_variants, needed=state["count"])
         if len(available_emails) < state["count"]:
@@ -238,7 +238,7 @@ async def spammer_message_handler(message: Message):
                 state["photos"].append(img_url)
                 await message.answer(f"Photo uploaded ({len(state['photos'])}/6).")
             else:
-                await message.answer("Failed to upload photo. Try again.")
+                await message.answer("Photo upload failed. Please try again.")
             if len(state["photos"]) == 6:
                 await message.answer("You've uploaded 6 photos. Click Done or /done.", reply_markup=SPAMMER_DONE_PHOTOS)
             return True
@@ -290,7 +290,7 @@ async def spammer_message_handler(message: Message):
             filter_obj["filterBirthYearTo"] = year - min_age
             state["filter_obj"] = filter_obj
             state["stage"] = "signup_submit"
-            signup_msg = await message.answer("Starting mass signup. Please wait, accounts are being created...")
+            signup_msg = await message.answer("Starting mass signup. Please wait, accounts are being created…")
             accounts = []
             for eml in state["emails"]:
                 user_state = {
@@ -448,7 +448,7 @@ async def spammer_callback_handler(callback: CallbackQuery):
             )
         else:
             msg = (
-                f"All accounts have been verified and saved for bot usage!\n"
+                f"All accounts have been verified and saved.\n"
                 "You can now use these accounts.\n\n"
                 "Accounts:\n" + "\n".join(verified)
             )

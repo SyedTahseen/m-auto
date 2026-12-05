@@ -3,12 +3,11 @@ unsubscribe.py — Unsubscribe from all chatrooms.
 """
 
 import asyncio
-import html
 import logging
 
 import aiohttp
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
+import ui
 from chatroom import fetch_chatrooms
 
 logger = logging.getLogger(__name__)
@@ -33,7 +32,7 @@ async def _unsubscribe_chatroom(session: aiohttp.ClientSession, token: str,
 
 
 async def unsubscribe_everyone(token: str, status_message=None,
-                               bot=None, chat_id=None) -> int:
+                               bot=None, chat_id=None, label: str | None = None) -> int:
     """Unsubscribe from every chatroom. Returns the total number unsubscribed."""
     total_unsubscribed = 0
     from_date: str | None = None
@@ -56,7 +55,8 @@ async def unsubscribe_everyone(token: str, status_message=None,
                     await bot.edit_message_text(
                         chat_id=chat_id,
                         message_id=status_message.message_id,
-                        text=f"Total chatrooms unsubscribed: {total_unsubscribed}",
+                        text=ui.progress_text(label, [("Unsubscribed", total_unsubscribed)]),
+                        parse_mode="HTML",
                     )
                 except Exception:
                     pass
@@ -72,7 +72,8 @@ async def unsubscribe_everyone(token: str, status_message=None,
             await bot.edit_message_text(
                 chat_id=chat_id,
                 message_id=status_message.message_id,
-                text=f"Finished unsubscribing. Total chatrooms unsubscribed: {total_unsubscribed}",
+                text=ui.progress_text(label, [("Unsubscribed", total_unsubscribed)]),
+                parse_mode="HTML",
             )
         except Exception:
             pass
@@ -83,24 +84,18 @@ async def unsubscribe_command_handler(message, has_valid_access, get_current_acc
                                       get_tokens, user_states):
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     tokens = await get_tokens(user_id)
     if not tokens:
-        await message.reply("No accounts found. Please add an account first.")
+        await message.reply(ui.NO_ACCOUNTS)
         return
     token = await get_current_account(user_id)
     if not token:
-        await message.reply("No active account found. Please set an account before unsubscribing.")
+        await message.reply(ui.NO_ACTIVE_ACCOUNT)
         return
-    markup = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="Current", callback_data="unsubscribe_current"),
-            InlineKeyboardButton(text="All",     callback_data="unsubscribe_all"),
-        ],
-        [InlineKeyboardButton(text="Cancel", callback_data="unsubscribe_cancel")],
-    ])
-    await message.reply("How would you like to unsubscribe from chatrooms?", reply_markup=markup)
+    await message.reply("How would you like to unsubscribe from chatrooms?",
+                        reply_markup=ui.scope_markup("unsubscribe"))
 
 
 async def handle_unsubscribe_callback(
@@ -110,78 +105,66 @@ async def handle_unsubscribe_callback(
     data = callback_query.data
 
     if data == "unsubscribe_current":
-        await callback_query.answer("Processing...")
+        await callback_query.answer(ui.PROCESSING)
         token = await get_current_account(user_id)
         tokens = await get_tokens(user_id)
         account_name = next((t["name"] for t in tokens if t["token"] == token), "Unknown")
         status_message = await callback_query.message.edit_text(
-            f"<b>Account:</b> {html.escape(account_name)}\nUnsubscribing from chatrooms...",
-            parse_mode="HTML",
+            ui.account_status(account_name, "Unsubscribing…"), parse_mode="HTML"
         )
         unsub_count = await unsubscribe_everyone_fn(
-            token, status_message=status_message, bot=bot, chat_id=user_id
+            token, status_message=status_message, bot=bot, chat_id=user_id, label=account_name
         )
         await status_message.edit_text(
-            f"<b>Account:</b> {html.escape(account_name)}\nUnsubscribed from {unsub_count} chatrooms.",
-            parse_mode="HTML",
+            ui.account_status(account_name, f"Unsubscribed: {unsub_count}"), parse_mode="HTML"
         )
         return True
 
     if data == "unsubscribe_all":
         await callback_query.answer()
         tokens = await get_tokens(user_id)
-        acc_line = "<b>Accounts:</b> " + ", ".join(html.escape(t["name"]) for t in tokens)
-        markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Confirm", callback_data="unsubscribe_confirm")],
-            [InlineKeyboardButton(text="Cancel",  callback_data="unsubscribe_cancel")],
-        ])
         await callback_query.message.edit_text(
-            f"You chose to unsubscribe from all chatrooms in:\n{acc_line}\n\nPress Confirm to proceed.",
-            reply_markup=markup,
+            ui.confirm_all_text("unsubscribe from all chatrooms", [t["name"] for t in tokens]),
+            reply_markup=ui.confirm_markup("unsubscribe"),
             parse_mode="HTML",
         )
         state["unsubscribe_send_type"] = "unsubscribe_all"
         return True
 
     if data == "unsubscribe_confirm":
-        await callback_query.answer("Processing...")
-        status_message = await callback_query.message.edit_text(
-            "Unsubscribing from all chatrooms, please wait..."
-        )
+        await callback_query.answer(ui.PROCESSING)
+        status_message = await callback_query.message.edit_text("Unsubscribing…")
         tokens = await get_tokens(user_id)
         if not tokens:
-            await status_message.edit_text("No accounts found.")
+            await status_message.edit_text(ui.NO_ACCOUNTS)
             return True
         per_account_counts = []
         total_unsubscribed = 0
         for idx, token_info in enumerate(tokens):
             account_name = token_info.get("name", f"Account {idx + 1}")
             await status_message.edit_text(
-                f"<b>Account:</b> {html.escape(account_name)}\nUnsubscribing from chatrooms...",
-                parse_mode="HTML",
+                ui.account_status(account_name, "Unsubscribing…"), parse_mode="HTML"
             )
             unsub_count = await unsubscribe_everyone_fn(
-                token_info["token"], status_message=status_message, bot=bot, chat_id=user_id
+                token_info["token"], status_message=status_message, bot=bot,
+                chat_id=user_id, label=account_name,
             )
             per_account_counts.append(unsub_count)
             total_unsubscribed += unsub_count
             await status_message.edit_text(
-                f"<b>Account:</b> {html.escape(account_name)}\nUnsubscribed from {unsub_count} chatrooms.",
-                parse_mode="HTML",
+                ui.account_status(account_name, f"Unsubscribed: {unsub_count}"), parse_mode="HTML"
             )
-        summary_text = (
-            f"Total Account: {len(tokens)}\n"
-            f"Unsubscribed from {total_unsubscribed} chatrooms.\n"
-            f"({' | '.join(str(x) for x in per_account_counts)})"
+        await status_message.edit_text(
+            ui.multi_summary(len(tokens), f"Unsubscribed: {total_unsubscribed}", per_account_counts),
+            parse_mode="HTML",
         )
-        await status_message.edit_text(summary_text, parse_mode="HTML")
         state.pop("unsubscribe_send_type", None)
         return True
 
     if data == "unsubscribe_cancel":
-        await callback_query.answer("Cancelled.")
+        await callback_query.answer(ui.CANCELLED)
         state.pop("unsubscribe_send_type", None)
-        await callback_query.message.edit_text("Unsubscribe operation cancelled.")
+        await callback_query.message.edit_text(ui.cancelled("Unsubscribe"))
         return True
 
     return False

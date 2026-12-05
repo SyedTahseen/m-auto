@@ -111,7 +111,7 @@ async def handle_blocklist_callback(callback_query: types.CallbackQuery) -> bool
         await callback_query.answer("Blocklist is now OFF.")
     elif data == "blocklist_clear":
         await clear_temporary_blocklist(user_id)
-        await callback_query.answer("Temporary blocklist cleared!")
+        await callback_query.answer("Temporary blocklist cleared.")
     else:
         return False
 

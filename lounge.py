@@ -3,11 +3,11 @@ lounge.py — Send messages to everyone in the Meeff lounge.
 """
 
 import asyncio
-import html
 import logging
 
 import aiohttp
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+import ui
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +65,11 @@ async def _handle_lounge_user(session: aiohttp.ClientSession, token: str,
 
 
 async def send_lounge(token: str, messages="hi",
-                      status_message=None, bot=None, chat_id=None) -> int:
-    """Send messages to all lounge users. Returns the number of chatrooms messaged."""
+                      status_message=None, bot=None, chat_id=None, label: str | None = None) -> int:
+    """Send messages to all lounge users. Returns the number of chatrooms messaged.
+
+    `label` (usually the account name) is shown above the live progress counters.
+    """
     if isinstance(messages, str):
         messages = [m.strip() for m in messages.split(",") if m.strip()]
 
@@ -92,7 +95,10 @@ async def send_lounge(token: str, messages="hi",
                     await bot.edit_message_text(
                         chat_id=chat_id,
                         message_id=status_message.message_id,
-                        text=f"Lounge Users: {total_users} Messages sent: {sent_count}",
+                        text=ui.progress_text(label, [
+                            ("Lounge users", total_users), ("Messages sent", sent_count),
+                        ]),
+                        parse_mode="HTML",
                     )
                 except Exception:
                     pass
@@ -109,30 +115,23 @@ async def send_lounge(token: str, messages="hi",
 async def lounge_command_handler(message, has_valid_access, get_current_account, user_states):
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     token = await get_current_account(user_id)
     if not token:
-        await message.reply("No active account found. Please set an account before sending messages.")
+        await message.reply(ui.NO_ACTIVE_ACCOUNT)
         return
     parts = message.text.strip().split()
     if len(parts) < 2:
-        await message.reply("Please provide a message to send. Usage: /lounge <message>")
+        await message.reply("Please provide a message to send.\n" + ui.usage("lounge", "message"))
         return
     messages = [m.strip() for m in " ".join(parts[1:]).split(",") if m.strip()]
     state = user_states[user_id]
     state["pending_lounge_message"] = messages
-    msg_lines = "\n".join(f"<b>Message:</b> {html.escape(m)}" for m in messages)
-    markup = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="Current", callback_data="lounge_current"),
-            InlineKeyboardButton(text="All",     callback_data="lounge_all"),
-        ],
-        [InlineKeyboardButton(text="Cancel", callback_data="lounge_cancel")],
-    ])
+    msg_lines = "\n".join(f"<b>Message:</b> {ui.esc(m)}" for m in messages)
     await message.reply(
         f"How would you like to send your lounge message?\n\n{msg_lines}",
-        reply_markup=markup,
+        reply_markup=ui.scope_markup("lounge"),
         parse_mode="HTML",
     )
 
@@ -144,18 +143,20 @@ async def handle_lounge_callback(
     data = callback_query.data
 
     if data == "lounge_current":
-        await callback_query.answer("Processing...")
+        await callback_query.answer(ui.PROCESSING)
         token = await get_current_account(user_id)
         tokens = await get_tokens(user_id)
         account_name = next((t["name"] for t in tokens if t["token"] == token), "Unknown")
         status_message = await callback_query.message.edit_text(
-            f"<b>Account:</b> {html.escape(account_name)}\nMessages sending...", parse_mode="HTML"
+            ui.account_status(account_name, "Sending messages…"), parse_mode="HTML"
         )
         messages = state.get("pending_lounge_message", [])
-        sent_count = await send_lounge_fn(token, messages, status_message=status_message, bot=bot, chat_id=user_id) or 0
+        sent_count = await send_lounge_fn(
+            token, messages, status_message=status_message, bot=bot, chat_id=user_id,
+            label=account_name,
+        ) or 0
         await status_message.edit_text(
-            f"<b>Account:</b> {html.escape(account_name)}\nMessages sent successfully ({sent_count}).",
-            parse_mode="HTML",
+            ui.account_status(account_name, f"Messages sent: {sent_count}"), parse_mode="HTML"
         )
         state.pop("pending_lounge_message", None)
         return True
@@ -163,58 +164,51 @@ async def handle_lounge_callback(
     if data == "lounge_all":
         await callback_query.answer()
         tokens = await get_tokens(user_id)
-        acc_line = "<b>Accounts:</b> " + ", ".join(html.escape(t["name"]) for t in tokens)
-        confirm_markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Confirm", callback_data="lounge_confirm")],
-            [InlineKeyboardButton(text="Cancel",  callback_data="lounge_cancel")],
-        ])
         await callback_query.message.edit_text(
-            f"You chose to send the lounge message to:\n{acc_line}\n\nPress Confirm to proceed.",
-            reply_markup=confirm_markup,
+            ui.confirm_all_text("send the lounge message", [t["name"] for t in tokens]),
+            reply_markup=ui.confirm_markup("lounge"),
             parse_mode="HTML",
         )
         state["lounge_send_type"] = "lounge_all"
         return True
 
     if data == "lounge_confirm":
-        await callback_query.answer("Processing...")
+        await callback_query.answer(ui.PROCESSING)
         messages = state.get("pending_lounge_message", [])
-        status_message = await callback_query.message.edit_text("Sending messages, please wait...")
+        status_message = await callback_query.message.edit_text("Sending messages…")
         tokens = await get_tokens(user_id)
         if not tokens:
-            await status_message.edit_text("No accounts found.")
+            await status_message.edit_text(ui.NO_ACCOUNTS)
             return True
         per_account_counts = []
         total_sent = 0
         for idx, token_info in enumerate(tokens):
             account_name = token_info.get("name", f"Account {idx + 1}")
             await status_message.edit_text(
-                f"<b>Account:</b> {html.escape(account_name)}\nMessages sending...", parse_mode="HTML"
+                ui.account_status(account_name, "Sending messages…"), parse_mode="HTML"
             )
             sent_count = await send_lounge_fn(
-                token_info["token"], messages, status_message=status_message, bot=bot, chat_id=user_id
+                token_info["token"], messages, status_message=status_message, bot=bot,
+                chat_id=user_id, label=account_name,
             ) or 0
             per_account_counts.append(sent_count)
             total_sent += sent_count
             await status_message.edit_text(
-                f"<b>Account:</b> {html.escape(account_name)}\nMessages sent successfully ({sent_count}).",
-                parse_mode="HTML",
+                ui.account_status(account_name, f"Messages sent: {sent_count}"), parse_mode="HTML"
             )
-        summary_text = (
-            f"Total Account: {len(tokens)}\n"
-            f"Messages sent successfully ({total_sent}).\n"
-            f"({' | '.join(str(x) for x in per_account_counts)})"
+        await status_message.edit_text(
+            ui.multi_summary(len(tokens), f"Messages sent: {total_sent}", per_account_counts),
+            parse_mode="HTML",
         )
-        await status_message.edit_text(summary_text, parse_mode="HTML")
         state.pop("lounge_send_type", None)
         state.pop("pending_lounge_message", None)
         return True
 
     if data == "lounge_cancel":
-        await callback_query.answer("Cancelled.")
+        await callback_query.answer(ui.CANCELLED)
         state.pop("lounge_send_type", None)
         state.pop("pending_lounge_message", None)
-        await callback_query.message.edit_text("Lounge message sending cancelled.")
+        await callback_query.message.edit_text(ui.cancelled("Lounge message"))
         return True
 
     return False

@@ -10,7 +10,6 @@ Key improvements over the original:
 """
 
 import asyncio
-import html
 import json
 import logging
 import time
@@ -18,9 +17,10 @@ from datetime import datetime, timezone
 
 import aiohttp
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup
 from dateutil import parser as dateutil_parser
 
+import ui
 from blocklist import should_skip_blocked
 from countries import should_include_user
 from db import get_user_filters, get_explore_url
@@ -61,34 +61,18 @@ _CARD_MAX_BACKLOG = 3 * _TG_MESSAGE_LIMIT   # characters held back before old ca
 _CARD_MAX_FLUSH_WAIT = 10.0                 # longest flood-wait we will sit out at the end of a run
 
 
-REQUESTS_CHOICE_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
-    [
-        InlineKeyboardButton(text="Current Account", callback_data="requests_current"),
-        InlineKeyboardButton(text="All Accounts",    callback_data="requests_all"),
-    ],
-    [InlineKeyboardButton(text="Cancel", callback_data="requests_cancel")],
-])
-
-REQUESTS_ALL_CONFIRM_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Confirm", callback_data="requests_confirm")],
-    [InlineKeyboardButton(text="Cancel",  callback_data="requests_cancel")],
-])
-
-STOP_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Stop Requests", callback_data="stop")],
-])
+REQUESTS_CHOICE_MARKUP = ui.scope_markup("requests")
+REQUESTS_ALL_CONFIRM_MARKUP = ui.confirm_markup("requests")
+STOP_MARKUP = ui.stop_markup("stop")
 
 
 def get_speed_markup(current_speed: str | None = None) -> InlineKeyboardMarkup:
     buttons = [
-        InlineKeyboardButton(
-            text=f"{title} [on]" if key == current_speed else title,
-            callback_data=f"speed_{key}",
-        )
+        ui.button(f"{title} [on]" if key == current_speed else title, f"speed_{key}")
         for key, (title, _) in SPEED_LEVELS.items()
     ]
-    buttons.append(InlineKeyboardButton(text="Custom", callback_data="speed_custom"))
-    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+    buttons.append(ui.button("Custom", "speed_custom"))
+    return ui.keyboard(buttons)
 
 
 def _time_ago(dt_str: str | None) -> str:
@@ -111,24 +95,24 @@ def _time_ago(dt_str: str | None) -> str:
 
 def format_user(user: dict) -> str:
     last_active = _time_ago(user.get("recentAt"))
-    height = html.escape(str(user.get("height", "N/A")))
+    height = ui.esc(str(user.get("height", "N/A")))
     if "|" in height:
         h_val, h_unit = height.split("|", 1)
         height = f"{h_val.strip()} {h_unit.strip()}"
     photos = " ".join(
-        f"<a href='{html.escape(url)}'>Photo</a>" for url in user.get("photoUrls", [])
+        f"<a href='{ui.esc(url)}'>Photo</a>" for url in user.get("photoUrls", [])
     )
     return (
-        f"<b>Name:</b> {html.escape(user.get('name', 'N/A'))}\n"
-        f"<b>ID:</b> <code>{html.escape(user.get('_id', 'N/A'))}</code>\n"
-        f"<b>Nationality:</b> {html.escape(user.get('nationalityCode', 'N/A'))}\n"
+        f"<b>Name:</b> {ui.esc(user.get('name', 'N/A'))}\n"
+        f"<b>ID:</b> <code>{ui.esc(user.get('_id', 'N/A'))}</code>\n"
+        f"<b>Nationality:</b> {ui.esc(user.get('nationalityCode', 'N/A'))}\n"
         f"<b>Height:</b> {height}\n"
-        f"<b>Description:</b> {html.escape(user.get('description', 'N/A'))}\n"
-        f"<b>Birth Year:</b> {html.escape(str(user.get('birthYear', 'N/A')))}\n"
-        f"<b>Platform:</b> {html.escape(user.get('platform', 'N/A'))}\n"
-        f"<b>Profile Score:</b> {html.escape(str(user.get('profileScore', 'N/A')))}\n"
-        f"<b>Distance:</b> {html.escape(str(user.get('distance', 'N/A')))} km\n"
-        f"<b>Language Codes:</b> {html.escape(', '.join(user.get('languageCodes', [])))}\n"
+        f"<b>Description:</b> {ui.esc(user.get('description', 'N/A'))}\n"
+        f"<b>Birth Year:</b> {ui.esc(str(user.get('birthYear', 'N/A')))}\n"
+        f"<b>Platform:</b> {ui.esc(user.get('platform', 'N/A'))}\n"
+        f"<b>Profile Score:</b> {ui.esc(str(user.get('profileScore', 'N/A')))}\n"
+        f"<b>Distance:</b> {ui.esc(str(user.get('distance', 'N/A')))} km\n"
+        f"<b>Language Codes:</b> {ui.esc(', '.join(user.get('languageCodes', [])))}\n"
         f"<b>Last Active:</b> {last_active}\n"
         f"Photos: {photos}"
     )
@@ -147,10 +131,9 @@ def _format_time(start: datetime, end: datetime) -> str:
 
 def format_progress_single(account_name: str, added: int, skipped: int) -> str:
     return (
-        f"<b>[ RUNNING ]</b> — {html.escape(account_name)}\n"
-        f"├ Sent: {added}\n"
-        f"└ Skipped: {skipped}\n\n"
-        "Processing… tap Stop to interrupt."
+        f"{ui.status_header('RUNNING', account_name)}\n"
+        f"{ui.tree([('Sent', added), ('Skipped', skipped)])}\n\n"
+        f"{ui.TAP_STOP}"
     )
 
 
@@ -159,51 +142,43 @@ def _format_result_single(account_name: str, added: int, skipped: int,
                            like_exceeded: bool = False,
                            no_more_users: bool = False,
                            stopped_by_user: bool = False) -> str:
-    header = "<b>[ STOPPED ]</b>" if stopped_by_user else "<b>[ DONE ]</b>"
+    header = ui.status_header("STOPPED" if stopped_by_user else "DONE", account_name)
     if like_exceeded:
-        extra = "\n<b>⏳ Daily request quota reached. Please wait until tomorrow.</b>"
+        extra = f"\n<b>{ui.QUOTA_REACHED}</b>"
     elif no_more_users:
-        extra = "\n<b>✅ No more users available right now.</b>"
+        extra = f"\n<b>{ui.NO_MORE_USERS}</b>"
     else:
         extra = ""
     return (
-        f"{header}\n"
-        f"Account: {html.escape(account_name)}{extra}\n\n"
-        f"• Sent: {added}\n"
-        f"• Skipped: {skipped}\n"
-        f"Time: {_format_time(start, end)}"
+        f"{header}{extra}\n"
+        f"{ui.tree([('Sent', added), ('Skipped', skipped), ('Time', _format_time(start, end))])}"
     )
 
 
+def _account_result_line(i: int, name: str, acc: dict) -> str:
+    """'1. Name: 5 sent, 2 skipped (status)' — shared by the live and final multi-account views."""
+    s = f"{i + 1}. {ui.esc(name)}: {acc['added']} sent, {acc['skipped']} skipped"
+    if acc.get("exceeded"):
+        s += " <b>(⏳ Quota Reached)</b>"
+    elif acc.get("no_more"):
+        s += " <b>(✅ No More Users)</b>"
+    elif acc.get("auth_error"):
+        s += " <b>(🔒 Logged Out)</b>"
+    return s
+
+
 def format_progress(accounts: list[dict], names: list[str]) -> str:
-    lines = ["<b>[ ALL ACCOUNTS ]</b>"]
-    for i, acc in enumerate(accounts):
-        s = f"{i+1}. {html.escape(names[i])}: {acc['added']} sent, {acc['skipped']} skipped"
-        if acc.get("exceeded"):
-            s += " <b>(⏳ Quota Exceeded)</b>"
-        elif acc.get("no_more"):
-            s += " <b>(✅ No More Users)</b>"
-        elif acc.get("auth_error"):
-            s += " <b>(🔒 Logged Out)</b>"
-        lines.append(s)
-    lines.append("\nProcessing… tap Stop to interrupt.")
+    lines = [ui.status_header("RUNNING", "All Accounts")]
+    lines.extend(_account_result_line(i, names[i], acc) for i, acc in enumerate(accounts))
+    lines.append(f"\n{ui.TAP_STOP}")
     return "\n".join(lines)
 
 
 def _format_result(accounts: list[dict], names: list[str],
                    start: datetime, end: datetime,
                    stopped_by_user: bool = False) -> str:
-    header = "<b>[ STOPPED ]</b>" if stopped_by_user else "<b>[ DONE ]</b>"
-    lines = [header]
-    for i, acc in enumerate(accounts):
-        s = f"{i+1}. {html.escape(names[i])}: {acc['added']} sent, {acc['skipped']} skipped"
-        if acc.get("exceeded"):
-            s += " <b>(⏳ Quota Exceeded)</b>"
-        elif acc.get("no_more"):
-            s += " <b>(✅ No More Users)</b>"
-        elif acc.get("auth_error"):
-            s += " <b>(🔒 Logged Out — update token)</b>"
-        lines.append(s)
+    lines = [ui.status_header("STOPPED" if stopped_by_user else "DONE", "All Accounts")]
+    lines.extend(_account_result_line(i, names[i], acc) for i, acc in enumerate(accounts))
     lines.append(f"Time: {_format_time(start, end)}")
     return "\n".join(lines)
 
@@ -413,9 +388,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                 await cards.flush(force=True)
                 await safe_edit(
                     bot, user_id, state["status_message_id"],
-                    "⚠️ <b>No Explore URL saved.</b>\n\n"
-                    "Please send your Explore URL in chat to continue.\n"
-                    "It should start with: <code>https://api.meeff.com/user/explore/</code>",
+                    ui.NO_EXPLORE_URL,
                 )
                 return
             except RequestExceededError:
@@ -432,9 +405,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                 await cards.flush(force=True)
                 await safe_edit(
                     bot, user_id, state["status_message_id"],
-                    f"🔒 <b>Account logged out.</b>\n\n"
-                    f"<b>{html.escape(account_name)}</b> session has expired. "
-                    f"Please re-login and update the token.",
+                    ui.account_logged_out(account_name),
                 )
                 return
             if not users:
@@ -529,9 +500,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                     state["running"] = False
                     await safe_edit(
                         bot, user_id, status_message_id,
-                        "⚠️ <b>No Explore URL saved.</b>\n\n"
-                        "Please send your Explore URL in chat to continue.\n"
-                        "It should start with: <code>https://api.meeff.com/user/explore/</code>",
+                        ui.NO_EXPLORE_URL,
                     )
                     return
                 except RequestExceededError:
@@ -691,7 +660,7 @@ async def handle_custom_speed_message(message, state: dict, bot, get_tokens, get
     elif mode == "all":
         tokens = await get_tokens(user_id)
         if not tokens:
-            await message.reply("No accounts found.\nAdd a token first.")
+            await message.reply(ui.NO_ACCOUNTS)
             return
         await _start_all_run(user_id, state, bot, tokens, speed, message)
 
@@ -710,21 +679,22 @@ async def handle_requests_callback(
         await callback_query.answer()
 
     if data == "start":
-        await edit("<b>Start Requests</b>\n\nChoose which accounts to run:", REQUESTS_CHOICE_MARKUP)
+        await edit(ui.panel("Start Requests", "choose which accounts to run"), REQUESTS_CHOICE_MARKUP)
         return True
 
     if data == "requests_all":
         tokens = await get_tokens(user_id)
         if not tokens:
-            await edit("No accounts found.\nAdd a token first.", start_markup)
+            await edit(ui.NO_ACCOUNTS, start_markup)
             return True
         account_list = "\n".join(
-            f"{i+1}. {html.escape(tok.get('name', f'Account {i+1}'))}"
+            f"{i+1}. {ui.esc(tok.get('name', f'Account {i+1}'))}"
             for i, tok in enumerate(tokens)
         )
         await edit(
             f"<b>Run on All Accounts</b>\n\n"
-            f"Runs simultaneously on every active account.\n\n<b>Accounts:</b>\n{account_list}",
+            f"Runs simultaneously on every account.\n\n<b>Accounts:</b>\n{account_list}\n\n"
+            "Press Confirm to proceed.",
             REQUESTS_ALL_CONFIRM_MARKUP,
         )
         state["pending_requests_all"] = True
@@ -732,7 +702,7 @@ async def handle_requests_callback(
 
     if data == "requests_confirm":
         if not state.get("pending_requests_all"):
-            await callback_query.answer("Nothing to confirm.")
+            await callback_query.answer(ui.NOTHING_TO_CONFIRM)
             return True
         state["pending_speed_mode"] = "all"
         state.pop("pending_requests_all", None)
@@ -741,15 +711,15 @@ async def handle_requests_callback(
 
     if data == "requests_current":
         if state.get("running"):
-            await callback_query.answer("Requests are already running!")
+            await callback_query.answer(ui.ALREADY_RUNNING)
             return True
         tokens = await get_tokens(user_id)
         if not tokens:
-            await edit("No accounts found.\nAdd a token first.", start_markup)
+            await edit(ui.NO_ACCOUNTS, start_markup)
             return True
         current_token = await get_current_account(user_id)
         if not current_token:
-            await edit("No active account selected.\nGo to Tools → Accounts and pick one.", start_markup)
+            await edit(ui.NO_ACTIVE_ACCOUNT, start_markup)
             return True
         account_name = next(
             (tok.get("name", "Current") for tok in tokens if tok["token"] == current_token), "Current"
@@ -770,21 +740,21 @@ async def handle_requests_callback(
     if data == "requests_cancel":
         for key in ("pending_requests_all", "pending_speed_mode", "pending_account_name", "awaiting_custom_speed"):
             state.pop(key, None)
-        await edit("Welcome! Choose an action below.", start_markup)
+        await edit(ui.WELCOME, start_markup)
         return True
 
     if data == "stop":
         if not state.get("running"):
-            await callback_query.answer("No requests are running.")
+            await callback_query.answer(ui.NOT_RUNNING)
             return True
         if state.get("finalized"):
-            await callback_query.answer("Already stopped.")
+            await callback_query.answer(ui.STOPPED)
             return True
         state["finalized"] = True
         state["running"] = False
         state["stopped_by_user"] = True
         # Answer first so the button reacts instantly; unpinning is a slower API call.
-        await callback_query.answer("Stopping…")
+        await callback_query.answer(ui.STOPPING)
         pin_id = state.pop("pinned_message_id", None)
         if pin_id:
             try:
@@ -806,10 +776,10 @@ async def handle_requests_callback(
             account_name = state.pop("pending_account_name", "Current")
             tokens = await get_tokens(user_id)
             if not tokens:
-                await edit("No accounts found.\nAdd a token first.", start_markup)
+                await edit(ui.NO_ACCOUNTS, start_markup)
                 return True
             if not current_token:
-                await edit("No active account selected.\nGo to Tools → Accounts and pick one.", start_markup)
+                await edit(ui.NO_ACTIVE_ACCOUNT, start_markup)
                 return True
             await callback_query.answer()
             await _start_current_run(user_id, state, bot, current_token, account_name, speed_value,
@@ -819,7 +789,7 @@ async def handle_requests_callback(
         if mode == "all":
             tokens = await get_tokens(user_id)
             if not tokens:
-                await edit("No accounts found.\nAdd a token first.")
+                await edit(ui.NO_ACCOUNTS)
                 return True
             await callback_query.answer()
             await _start_all_run(user_id, state, bot, tokens, speed_value, callback_query.message)

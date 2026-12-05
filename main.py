@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, Router, types
 from aiogram.filters import Command
-from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import BotCommand, InlineKeyboardMarkup
 from aiogram.types.callback_query import CallbackQuery
 from dotenv import load_dotenv
 
@@ -18,6 +18,7 @@ from db import (
     set_explore_url, set_token,
     transfer_user_data, update_token_metadata,
 )
+import ui
 from net import close_session, shared_session
 from lounge import lounge_command_handler, handle_lounge_callback, send_lounge
 from chatroom import chatroom_command_handler, handle_chatroom_callback, send_message_to_everyone
@@ -87,35 +88,24 @@ def has_valid_access(user_id: int) -> bool:
 
 
 def get_tools_markup() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+    return ui.keyboard(
         [
-            InlineKeyboardButton(text="Accounts",  callback_data="manage_accounts"),
-            InlineKeyboardButton(text="Filters",   callback_data="settings_filters"),
-            InlineKeyboardButton(text="Blocklist", callback_data="settings_blocklist"),
+            ui.button("Accounts", "manage_accounts"),
+            ui.button("Filters", "settings_filters"),
+            ui.button("Blocklist", "settings_blocklist"),
         ],
-        [
-            InlineKeyboardButton(text="Sign Up", callback_data="signup_go"),
-            InlineKeyboardButton(text="Sign In", callback_data="signin_go"),
-        ],
-        [
-            InlineKeyboardButton(text="Backup DB",  callback_data="db_backup"),
-            InlineKeyboardButton(text="Restore DB", callback_data="db_restore"),
-        ],
-        [InlineKeyboardButton(text="Back", callback_data="back_to_start")],
-    ])
+        [ui.button("Sign Up", "signup_go"), ui.button("Sign In", "signin_go")],
+        [ui.button("Backup DB", "db_backup"), ui.button("Restore DB", "db_restore")],
+        [ui.button(ui.BTN_BACK, "back_to_start")],
+    )
 
 
-start_markup = InlineKeyboardMarkup(inline_keyboard=[
-    [
-        InlineKeyboardButton(text="Start Requests", callback_data="start"),
-        InlineKeyboardButton(text="All Countries",  callback_data="all_countries"),
-    ],
-    [InlineKeyboardButton(text="Tools", callback_data="open_tools")],
-])
+start_markup = ui.keyboard(
+    [ui.button("Start Requests", "start"), ui.button("All Countries", "all_countries")],
+    [ui.button("Tools", "open_tools")],
+)
 
-back_markup = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="Back", callback_data="back_to_menu")],
-])
+back_markup = ui.back_markup("back_to_menu")
 
 
 ACCOUNTS_PAGE_SIZE = 20
@@ -141,23 +131,23 @@ def build_accounts_buttons(tokens: list[dict], current_token: str | None, page: 
             label = f"[>] {label}"
         active = token.get("active", True)
         buttons.append([
-            InlineKeyboardButton(text=label,                       callback_data=f"set_account_{i}_{page}"),
-            InlineKeyboardButton(text="On" if active else "Off", callback_data=f"toggle_account_{i}_{page}"),
-            InlineKeyboardButton(text="View",                        callback_data=f"view_account_{i}_{page}"),
-            InlineKeyboardButton(text="Delete",                        callback_data=f"delete_account_{i}_{page}"),
+            ui.button(label, f"set_account_{i}_{page}"),
+            ui.button("On" if active else "Off", f"toggle_account_{i}_{page}"),
+            ui.button("View", f"view_account_{i}_{page}"),
+            ui.button("Delete", f"delete_account_{i}_{page}"),
         ])
 
     if page_count > 1:
         nav_row = []
         if page > 0:
-            nav_row.append(InlineKeyboardButton(text="< Previous", callback_data=f"accounts_page_{page - 1}"))
-        nav_row.append(InlineKeyboardButton(text=f"Page {page + 1}/{page_count}", callback_data="accounts_noop"))
+            nav_row.append(ui.button("‹ Previous", f"accounts_page_{page - 1}"))
+        nav_row.append(ui.button(f"Page {page + 1}/{page_count}", "accounts_noop"))
         if page < page_count - 1:
-            nav_row.append(InlineKeyboardButton(text="Next >", callback_data=f"accounts_page_{page + 1}"))
+            nav_row.append(ui.button("Next ›", f"accounts_page_{page + 1}"))
         buttons.append(nav_row)
 
-    buttons.append([InlineKeyboardButton(text="Back", callback_data="back_to_menu")])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
+    buttons.append([ui.button(ui.BTN_BACK, "back_to_menu")])
+    return ui.keyboard(*buttons)
 
 
 async def _show_accounts(message, user_id: int, page: int = 0) -> None:
@@ -181,7 +171,7 @@ async def password_command(message: types.Message) -> None:
     user_id = message.chat.id
     args = message.text.strip().split()
     if len(args) < 2:
-        await message.reply("Usage: /password <password>")
+        await message.reply(ui.usage("password", "password"))
         return
     if args[1] == TEMP_PASSWORD:
         password_access[user_id] = datetime.now() + timedelta(hours=1)
@@ -197,10 +187,10 @@ async def password_command(message: types.Message) -> None:
 @router.message(Command("start"))
 async def start_command(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     state = user_states[message.chat.id]
-    status = await message.answer("Welcome! Choose an action below.", reply_markup=start_markup)
+    status = await message.answer(ui.WELCOME, reply_markup=start_markup)
     state["status_message_id"] = status.message_id
     state["pinned_message_id"] = None
 
@@ -208,9 +198,9 @@ async def start_command(message: types.Message) -> None:
 @router.message(Command("tools"))
 async def tools_command(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
-    await message.answer("<b>Tools</b> — choose an option:", reply_markup=get_tools_markup(), parse_mode="HTML")
+    await message.answer(ui.panel("Tools"), reply_markup=get_tools_markup(), parse_mode="HTML")
 
 
 @router.message(Command("chatroom"))
@@ -232,11 +222,11 @@ async def lounge_command(message: types.Message) -> None:
 async def invoke_command(message: types.Message) -> None:
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     tokens = await get_tokens(user_id)
     if not tokens:
-        await message.reply("No tokens found.")
+        await message.reply(ui.NO_ACCOUNTS)
         return
 
     url = "https://api.meeff.com/facetalk/vibemeet/history/count/v1"
@@ -271,16 +261,16 @@ async def invoke_command(message: types.Message) -> None:
 async def add_person_command(message: types.Message) -> None:
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     args = message.text.strip().split()
     if len(args) < 2:
-        await message.reply("Usage: /add <person_id>")
+        await message.reply(ui.usage("add", "person_id"))
         return
     person_id = args[1]
     token = await get_current_account(user_id)
     if not token:
-        await message.reply("No active account found.")
+        await message.reply(ui.NO_ACTIVE_ACCOUNT)
         return
     url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={person_id}&isOkay=1"
     headers = {"meeff-access-token": token, "Connection": "keep-alive"}
@@ -291,23 +281,23 @@ async def add_person_command(message: types.Message) -> None:
         if data.get("errorCode") == "LikeExceeded":
             await message.reply("Daily like limit reached.")
         elif data.get("errorCode"):
-            await message.reply(f"Failed: {data.get('errorMessage', 'Unknown error')}")
+            await message.reply(f"Add failed: {data.get('errorMessage', 'Unknown error')}")
         else:
             await message.reply(f"Added person: {person_id}")
     except Exception as e:
         logger.error("Error adding person: %s", e)
-        await message.reply("An error occurred.")
+        await message.reply("Add failed: unexpected error.")
 
 
 @router.message(Command("block"))
 async def blockadd_command(message: types.Message) -> None:
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     args = message.text.strip().split()
     if len(args) < 2:
-        await message.reply("Usage: /block <user_id>")
+        await message.reply(ui.usage("block", "user_id"))
         return
     block_id = args[1]
     if await is_user_blocked(user_id, block_id):
@@ -320,15 +310,15 @@ async def blockadd_command(message: types.Message) -> None:
 @router.message(Command("aio"))
 async def aio_command(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
-    await message.answer("<b>All-in-One</b> — choose an action:", reply_markup=aio_markup, parse_mode="HTML")
+    await message.answer(ui.panel("All-in-One"), reply_markup=aio_markup, parse_mode="HTML")
 
 
 @router.message(Command("countries"))
 async def countries_cmd(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     await countries_command_handler(message)
 
@@ -345,7 +335,7 @@ async def transfer_command(message: types.Message) -> None:
         return
     args = message.text.strip().split()
     if len(args) < 2:
-        await message.reply("Usage: /transfer <destination_user_id>")
+        await message.reply(ui.usage("transfer", "destination_user_id"))
         return
     try:
         to_user_id = int(args[1])
@@ -364,11 +354,11 @@ async def transfer_command(message: types.Message) -> None:
 async def assign_command(message: types.Message) -> None:
     user_id = message.chat.id
     if not has_valid_access(user_id):
-        await message.reply("You are not authorized to use this bot.")
+        await message.reply(ui.NOT_AUTHORIZED)
         return
     tokens = await get_tokens(user_id)
     if not tokens:
-        await message.reply("No active accounts found. Enable accounts in Tools → Accounts first.")
+        await message.reply("No enabled accounts found. Turn one on in Tools → Accounts first.")
         return
 
     status = await message.reply(f"Refreshing tokens for {len(tokens)} active account(s)…")
@@ -453,7 +443,7 @@ async def handle_main_message(message: types.Message) -> None:
             buf = io.BytesIO()
             await bot.download_file(file_info.file_path, buf)
             await restore_db(buf.getvalue())
-            await status_msg.edit_text("Database restored successfully!")
+            await status_msg.edit_text("Database restored.")
         except ValueError as e:
             await status_msg.edit_text(f"Invalid file: {e}")
         except Exception as e:
@@ -490,7 +480,7 @@ async def handle_main_message(message: types.Message) -> None:
 
     if text.startswith("https://api.meeff.com/user/explore/"):
         await set_explore_url(user_id, text)
-        await message.reply("Explore URL saved!")
+        await message.reply("Explore URL saved.")
         return
 
 
@@ -524,7 +514,7 @@ async def handle_main_message(message: types.Message) -> None:
     existing_tokens = await get_tokens(user_id)
     account_name = " ".join(parts[1:]) if len(parts) > 1 else f"Account {len(existing_tokens) + 1}"
     await set_token(user_id, token, account_name)
-    await message.reply(f"Token saved as <b>{account_name}</b>.", parse_mode="HTML")
+    await message.reply(f"Token saved as <b>{ui.esc(account_name)}</b>.", parse_mode="HTML")
 
 
 @router.callback_query()
@@ -533,7 +523,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     state = user_states[user_id]
 
     if not has_valid_access(user_id):
-        await callback_query.answer("You are not authorized.")
+        await callback_query.answer(ui.NOT_AUTHORIZED)
         return
 
 
@@ -588,7 +578,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         index, page = (int(x) for x in data.split("_")[-2:])
         tokens = await get_all_tokens(user_id)
         if index >= len(tokens):
-            await callback_query.answer("Invalid account.")
+            await callback_query.answer(ui.INVALID_ACCOUNT)
             return
         if not tokens[index].get("active", True):
             await callback_query.answer("This account is off. Turn it on first.")
@@ -601,7 +591,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         index, page = (int(x) for x in data.split("_")[-2:])
         tokens = await get_all_tokens(user_id)
         if index >= len(tokens):
-            await callback_query.answer("Invalid account.")
+            await callback_query.answer(ui.INVALID_ACCOUNT)
             return
         await delete_token(user_id, tokens[index]["token"])
         await callback_query.answer("Account deleted.")
@@ -611,7 +601,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         index, page = (int(x) for x in data.split("_")[-2:])
         tokens = await get_all_tokens(user_id)
         if index >= len(tokens):
-            await callback_query.answer("Invalid account.")
+            await callback_query.answer(ui.INVALID_ACCOUNT)
             return
         current_status = tokens[index].get("active", True)
         await set_account_active(user_id, tokens[index]["token"], not current_status)
@@ -622,7 +612,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         index, page = (int(x) for x in data.split("_")[-2:])
         tokens = await get_all_tokens(user_id)
         if index >= len(tokens):
-            await callback_query.answer("Invalid account.")
+            await callback_query.answer(ui.INVALID_ACCOUNT)
             return
         info_card = await get_info_card(user_id, tokens[index]["token"])
         if info_card:
@@ -635,7 +625,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     elif data in ("back_to_menu", "open_tools"):
         try:
             await callback_query.message.edit_text(
-                "<b>Tools</b> — choose an option:", reply_markup=get_tools_markup(), parse_mode="HTML"
+                ui.panel("Tools"), reply_markup=get_tools_markup(), parse_mode="HTML"
             )
         except Exception as e:
             if "message is not modified" not in str(e):
@@ -645,7 +635,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     elif data == "back_to_start":
         try:
             await callback_query.message.edit_text(
-                "Welcome! Choose an action below.", reply_markup=start_markup
+                ui.WELCOME, reply_markup=start_markup
             )
         except Exception as e:
             if "message is not modified" not in str(e):
@@ -663,7 +653,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
 
     elif data == "db_backup":
         if not is_admin(user_id):
-            await callback_query.answer("Admins only.", show_alert=True)
+            await callback_query.answer(ui.ADMINS_ONLY, show_alert=True)
             return
         await callback_query.answer("Creating backup…")
         try:
@@ -679,7 +669,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
 
     elif data == "db_restore":
         if not is_admin(user_id):
-            await callback_query.answer("Admins only.", show_alert=True)
+            await callback_query.answer(ui.ADMINS_ONLY, show_alert=True)
             return
         restore_pending.add(user_id)
         await callback_query.answer()
@@ -692,20 +682,20 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
 
 async def set_bot_commands() -> None:
     commands = [
-        BotCommand(command="start",    description="Start the bot"),
-        BotCommand(command="lounge",   description="Send message to everyone in the lounge"),
-        BotCommand(command="chatroom", description="Send a message to everyone in all chatrooms"),
-        BotCommand(command="add",      description="Manually add a person by ID"),
-        BotCommand(command="block",    description="Permanently block a user by ID"),
-        BotCommand(command="aio",      description="All-in-one quick actions"),
-        BotCommand(command="countries",description="Manage country include/exclude filter"),
-        BotCommand(command="invoke",   description="Verify and remove disabled accounts"),
-        BotCommand(command="skip",     description="Unsubscribe from all chatrooms"),
-        BotCommand(command="tools",    description="Accounts & Tools menu"),
-        BotCommand(command="spam",     description="Create multiple accounts"),
-        BotCommand(command="password", description="Enter password for temporary access"),
-        BotCommand(command="transfer", description="Transfer tokens/settings to another user (admin)"),
-        BotCommand(command="assign",   description="Refresh Meeff tokens for all accounts"),
+        BotCommand(command="start",     description="Open the main menu"),
+        BotCommand(command="tools",     description="Open tools: accounts, filters, blocklist"),
+        BotCommand(command="aio",       description="Open all-in-one quick actions"),
+        BotCommand(command="lounge",    description="Message everyone in the lounge"),
+        BotCommand(command="chatroom",  description="Message everyone in your chatrooms"),
+        BotCommand(command="skip",      description="Unsubscribe from all chatrooms"),
+        BotCommand(command="add",       description="Add a person by ID"),
+        BotCommand(command="block",     description="Permanently block a user by ID"),
+        BotCommand(command="countries", description="Manage the country filter"),
+        BotCommand(command="spam",      description="Create multiple accounts"),
+        BotCommand(command="invoke",    description="Remove disabled accounts"),
+        BotCommand(command="assign",    description="Refresh tokens for all accounts"),
+        BotCommand(command="password",  description="Enter the access password"),
+        BotCommand(command="transfer",  description="Transfer data to another user (admin)"),
     ]
     await bot.set_my_commands(commands)
 
