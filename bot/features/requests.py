@@ -9,11 +9,11 @@ import aiohttp
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup
 
-import ui
-import meeff
-from blocklist import should_skip_blocked
-from countries import should_include_user
-from db import get_user_filters, get_explore_location
+from bot import ui
+from bot.core import meeff
+from bot.features.blocklist import should_skip_blocked
+from bot.features.countries import should_include_user
+from bot.core.db import get_user_filters, get_explore_location
 
 logger = logging.getLogger(__name__)
 

@@ -11,7 +11,7 @@ import sqlite3
 import aiosqlite
 from dotenv import load_dotenv
 
-import meeff
+from bot.core import meeff
 
 load_dotenv()
 

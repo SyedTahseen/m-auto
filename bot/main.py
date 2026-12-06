@@ -11,31 +11,31 @@ from aiogram.types import BotCommand, InlineKeyboardMarkup
 from aiogram.types.callback_query import CallbackQuery
 from dotenv import load_dotenv
 
-from db import (
+from bot.core.db import (
     backup_db, close_db, delete_token, get_all_tokens, get_current_account,
     get_device_info, get_info_card, get_tokens, init_db, replace_token,
     restore_db, set_account_active, set_current_account, set_device_info,
     get_explore_location, set_explore_location, set_explore_url, set_token,
     transfer_user_data, update_token_metadata,
 )
-import meeff
-import ui
-from net import close_session, shared_session
-from lounge import lounge_command_handler, handle_lounge_callback, send_lounge
-from chatroom import chatroom_command_handler, handle_chatroom_callback, send_message_to_everyone
-from unsubscribe import unsubscribe_command_handler, handle_unsubscribe_callback, unsubscribe_everyone
-from filters import filter_command, set_filter
-from aio import aio_markup, aio_callback_handler
-from allcountry import run_all_countries, handle_all_countries_callback
-from countries import countries_command_handler, handle_countries_callback
-from requests import handle_requests_callback, handle_custom_speed_message
-from blocklist import (
+from bot.core import meeff
+from bot import ui
+from bot.core.net import close_session, shared_session
+from bot.features.lounge import lounge_command_handler, handle_lounge_callback, send_lounge
+from bot.features.chatroom import chatroom_command_handler, handle_chatroom_callback, send_message_to_everyone
+from bot.features.unsubscribe import unsubscribe_command_handler, handle_unsubscribe_callback, unsubscribe_everyone
+from bot.features.filters import filter_command, set_filter
+from bot.features.aio import aio_markup, aio_callback_handler
+from bot.features.allcountry import run_all_countries, handle_all_countries_callback
+from bot.features.countries import countries_command_handler, handle_countries_callback
+from bot.features.requests import handle_requests_callback, handle_custom_speed_message
+from bot.features.blocklist import (
     blocklist_command, handle_blocklist_callback,
     add_to_permanent_blocklist, is_user_blocked,
 )
-from signup import signup_callback_handler, signup_message_handler
-from spammer import spammer_command, spammer_message_handler, spammer_callback_handler
-from device_info import random_device_info
+from bot.features.signup import signup_callback_handler, signup_message_handler
+from bot.features.spammer import spammer_command, spammer_message_handler, spammer_callback_handler
+from bot.core.device_info import random_device_info
 
 load_dotenv()
 
@@ -731,6 +731,3 @@ async def main() -> None:
         await close_db()
         logger.info("Bot stopped.")
 
-
-if __name__ == "__main__":
-    asyncio.run(main())

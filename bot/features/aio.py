@@ -5,14 +5,14 @@ import logging
 import aiohttp
 from aiogram import types
 
-import meeff
-import ui
-from db import get_tokens, get_explore_location
-from blocklist import should_skip_blocked
-from lounge import send_lounge
-from chatroom import send_message_to_everyone
-from unsubscribe import unsubscribe_everyone
-from countries import should_include_user
+from bot.core import meeff
+from bot import ui
+from bot.core.db import get_tokens, get_explore_location
+from bot.features.blocklist import should_skip_blocked
+from bot.features.lounge import send_lounge
+from bot.features.chatroom import send_message_to_everyone
+from bot.features.unsubscribe import unsubscribe_everyone
+from bot.features.countries import should_include_user
 
 logger = logging.getLogger(__name__)
 

@@ -4,10 +4,10 @@ import logging
 
 import aiohttp
 
-import ui
-from flow import Flow, handle_scope_callback
-from chatroom import fetch_chatrooms
-import meeff
+from bot import ui
+from bot.flow import Flow, handle_scope_callback
+from bot.features.chatroom import fetch_chatrooms
+from bot.core import meeff
 
 logger = logging.getLogger(__name__)
 

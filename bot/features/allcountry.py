@@ -6,11 +6,11 @@ from datetime import datetime
 
 import aiohttp
 
-import ui
-import meeff
-from blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
-from db import get_explore_location
-from requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
+from bot import ui
+from bot.core import meeff
+from bot.features.blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
+from bot.core.db import get_explore_location
+from bot.features.requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
 
 logger = logging.getLogger(__name__)
 

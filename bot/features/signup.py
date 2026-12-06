@@ -4,11 +4,11 @@ import logging
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
-import meeff
-import ui
-from db import set_token, set_info_card, set_user_filters, get_user_filters, set_device_info
-from device_info import random_device_info
-from net import shared_session
+from bot.core import meeff
+from bot import ui
+from bot.core.db import set_token, set_info_card, set_user_filters, get_user_filters, set_device_info
+from bot.core.device_info import random_device_info
+from bot.core.net import shared_session
 
 logger = logging.getLogger(__name__)
 

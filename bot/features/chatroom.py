@@ -4,9 +4,9 @@ import logging
 
 import aiohttp
 
-import ui
-import meeff
-from flow import Flow, handle_scope_callback
+from bot import ui
+from bot.core import meeff
+from bot.flow import Flow, handle_scope_callback
 
 logger = logging.getLogger(__name__)
 

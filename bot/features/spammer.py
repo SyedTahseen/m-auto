@@ -8,12 +8,12 @@ from datetime import datetime
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
-import meeff
-import ui
-from db import set_token, set_info_card, set_user_filters, set_device_info
-from net import shared_session
-from device_info import random_device_info
-from signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
+from bot.core import meeff
+from bot import ui
+from bot.core.db import set_token, set_info_card, set_user_filters, set_device_info
+from bot.core.net import shared_session
+from bot.core.device_info import random_device_info
+from bot.features.signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
 
 logger = logging.getLogger(__name__)
 

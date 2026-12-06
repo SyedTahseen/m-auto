@@ -6,10 +6,10 @@ from datetime import datetime
 from aiogram import types
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-import ui
-from db import get_current_account, get_user_filters, set_user_filters
-import meeff
-from net import shared_session
+from bot import ui
+from bot.core.db import get_current_account, get_user_filters, set_user_filters
+from bot.core import meeff
+from bot.core.net import shared_session
 
 logger = logging.getLogger(__name__)
 

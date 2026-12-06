@@ -4,8 +4,8 @@ import logging
 from aiogram import types
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-import db
-import ui
+from bot.core import db
+from bot import ui
 
 logger = logging.getLogger(__name__)
 

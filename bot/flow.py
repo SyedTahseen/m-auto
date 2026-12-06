@@ -1,7 +1,7 @@
 
 from dataclasses import dataclass
 
-import ui
+from bot import ui
 
 
 @dataclass(frozen=True)

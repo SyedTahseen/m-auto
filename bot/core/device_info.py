@@ -1,6 +1,6 @@
 import random
 
-from meeff import APP_VERSION
+from bot.core.meeff import APP_VERSION
 
 ANDROID_DEVICES = [
     {
