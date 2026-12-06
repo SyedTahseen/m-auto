@@ -1,9 +1,3 @@
-"""
-filters.py — Meeff filter management (gender, age, nationality).
-
-The keyboard builders that existed identically in common.py have been
-consolidated here. common.py can be removed entirely.
-"""
 
 import json
 import logging
@@ -74,7 +68,6 @@ def get_nationality_keyboard() -> InlineKeyboardMarkup:
 
 
 def _build_filter_data(existing: dict) -> dict:
-    """Merge stored values with safe defaults."""
     return {
         "filterGenderType": existing.get("filterGenderType", 5),
         "filterBirthYearFrom": existing.get("filterBirthYearFrom", 1995),

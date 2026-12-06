@@ -1,6 +1,3 @@
-"""
-lounge.py — Send messages to everyone in the Meeff lounge.
-"""
 
 import asyncio
 import logging
@@ -13,7 +10,6 @@ import meeff
 from flow import Flow, handle_scope_callback
 
 logger = logging.getLogger(__name__)
-
 
 
 async def _fetch_lounge_users(session: aiohttp.ClientSession, token: str) -> list:
@@ -50,10 +46,6 @@ async def _handle_lounge_user(session: aiohttp.ClientSession, token: str,
 
 async def send_lounge(token: str, messages="hi",
                       status_message=None, bot=None, chat_id=None, label: str | None = None) -> int:
-    """Send messages to all lounge users. Returns the number of chatrooms messaged.
-
-    `label` (usually the account name) is shown above the live progress counters.
-    """
     if isinstance(messages, str):
         messages = [m.strip() for m in messages.split(",") if m.strip()]
 
@@ -85,7 +77,6 @@ async def send_lounge(token: str, messages="hi",
                     parse_mode="HTML",
                 )
 
-            # Stop when every user in the batch was unreachable
             if batch_sent == 0:
                 logger.info("All users in the lounge are unreachable.")
                 break

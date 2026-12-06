@@ -1,6 +1,3 @@
-"""
-chatroom.py — Send messages to everyone in all chatrooms.
-"""
 
 import asyncio
 import logging
@@ -14,10 +11,8 @@ from flow import Flow, handle_scope_callback
 logger = logging.getLogger(__name__)
 
 
-
 async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
                           from_date: str | None = None) -> tuple[list, str | None]:
-    """Fetch one page of chatrooms. Returns (rooms, next_from_date)."""
     headers = meeff.headers(token, json_body=from_date is not None)
     if from_date is None:
         params = {"locale": "en"}
@@ -49,10 +44,8 @@ async def send_chat_message(session: aiohttp.ClientSession, token: str,
 
 async def _handle_chatroom(session: aiohttp.ClientSession, token: str,
                             chatroom: dict, messages: list[str]) -> bool:
-    """Send all messages to one chatroom, in order. True only if every message was sent."""
     chatroom_id = chatroom["_id"]
     success = True
-    # Sequential on purpose: several messages to one chatroom must arrive in the order given.
     for msg in messages:
         if not await send_chat_message(session, token, chatroom_id, msg.strip()):
             success = False
@@ -61,7 +54,6 @@ async def _handle_chatroom(session: aiohttp.ClientSession, token: str,
 
 async def send_message_to_everyone(token: str, messages,
                                    status_message=None, bot=None, chat_id=None, label: str | None = None) -> int:
-    """Send messages to all chatrooms. Returns the number of chatrooms messaged."""
     if isinstance(messages, str):
         messages = [m.strip() for m in messages.split(",") if m.strip()]
 

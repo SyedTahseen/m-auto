@@ -1,9 +1,3 @@
-"""
-allcountry.py — Cycle through every country and send friend requests.
-
-For each country the filter is updated to that country, then up to
-REQUESTS_PER_COUNTRY users are liked before moving on.
-"""
 
 import asyncio
 import logging
@@ -93,7 +87,6 @@ async def _update_country_filter(session: aiohttp.ClientSession,
 
 async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id,
                        last_swiped=()) -> list | None:
-    """Return list of users, or None if no location is configured."""
     location = await get_explore_location(user_id)
     if not location:
         return None
@@ -108,21 +101,16 @@ async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id,
 
 
 async def _like_user(session: aiohttp.ClientSession, headers: dict, target_id: str) -> bool:
-    """Like a user. Returns False if the rate limit was hit (HTTP 429)."""
     try:
         status, _ = await meeff.like(session, headers, target_id)
         return status != 429
     except Exception as e:
         logger.error("Error liking user %s: %s", target_id, e)
-        return True  # don't abort the loop on network errors
+        return True
 
 
 async def run_all_countries_token(user_id, state: dict, bot,
                                    token: str, account_name: str):
-    """Run the all-countries loop for a single token.
-
-    Returns (requests_sent, countries_processed, like_limit_exceeded).
-    """
     start_time = datetime.now()
     if not token:
         await ui.safe_edit(bot, user_id, state["status_message_id"], ui.NO_ACTIVE_ACCOUNT)
@@ -146,7 +134,6 @@ async def run_all_countries_token(user_id, state: dict, bot,
             last_swiped = [u["_id"] for u in users or []]
 
             if users is None:
-                # No location configured
                 await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
                     ui.NO_LOCATION,
@@ -162,8 +149,6 @@ async def run_all_countries_token(user_id, state: dict, bot,
                 if country_requests >= REQUESTS_PER_COUNTRY or not state.get("running"):
                     break
 
-                # Blocklist (only when enabled): skip blocked users; record the user as
-                # temporary only after the like actually went through.
                 blocklist_on = await is_blocklist_active(user_id)
                 if blocklist_on and await is_user_blocked(user_id, user["_id"]):
                     continue
@@ -342,25 +327,6 @@ async def handle_all_countries_callback(
             state["pinned_message_id"] = None
         state["running"] = False
         state["finalized"] = True
-        return True
-
-    if data == "stop":
-        if not state.get("running"):
-            await callback_query.answer(ui.NOT_RUNNING)
-            return True
-        if state.get("finalized"):
-            await callback_query.answer(ui.STOPPED)
-            return True
-        state["finalized"] = True
-        state["running"] = False
-        pin_id = state.get("pinned_message_id")
-        if pin_id:
-            try:
-                await bot.unpin_chat_message(chat_id=user_id, message_id=pin_id)
-            except Exception:
-                pass
-            state["pinned_message_id"] = None
-        await callback_query.answer(ui.STOPPED)
         return True
 
     return False

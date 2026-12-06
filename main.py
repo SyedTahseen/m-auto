@@ -287,7 +287,6 @@ async def add_person_command(message: types.Message) -> None:
 
 @router.message(Command("location"))
 async def location_command(message: types.Message) -> None:
-    """/location <lat> <lng> — where Explore searches from (shown when called without arguments)."""
     user_id = message.chat.id
     if not has_valid_access(user_id):
         await message.reply(ui.NOT_AUTHORIZED)
@@ -694,6 +693,9 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
             "This will <b>completely replace</b> the current database!",
             parse_mode="HTML",
         )
+
+    else:
+        await callback_query.answer()
 
 
 async def set_bot_commands() -> None:

@@ -1,6 +1,3 @@
-"""
-signup.py — Account sign-up and sign-in flows.
-"""
 
 import logging
 
@@ -17,7 +14,6 @@ logger = logging.getLogger(__name__)
 
 
 def format_user_with_nationality(user: dict) -> str:
-    """Format a user card including optional email/password/token credentials."""
     last_active = ui.time_ago(user.get("recentAt"))
 
     photos = " ".join(
@@ -366,10 +362,6 @@ async def signup_message_handler(message: Message):
     return False
 
 async def meeff_upload_image(img_bytes):
-    """Upload a profile photo. Returns the public photo URL, or None on failure.
-
-    Two steps, like the app: ask Meeff for a presigned S3 POST, then upload the file to S3.
-    """
     payload = {"category": "profile", "count": 1, "locale": "en"}
     try:
         async with shared_session() as session:
@@ -384,7 +376,6 @@ async def meeff_upload_image(img_bytes):
             form = aiohttp.FormData()
             for key, value in fields.items():
                 form.add_field(key, str(value))
-            # S3 requires the file to be the last field of the form.
             form.add_field("file", img_bytes, filename="photo.jpg", content_type="image/jpeg")
             async with session.post(s3_url, data=form) as s3resp:
                 if s3resp.status in (200, 201, 204):
@@ -435,7 +426,6 @@ async def try_signup(state):
 
 
 async def accept_tos(meeff_user_id: str):
-    """POST TOS acceptance after account registration — required by Meeff."""
     url = meeff.tos_url(meeff_user_id)
     payload = {
         "TOS": True,
@@ -479,7 +469,6 @@ async def try_signin(email, password, device_info=None, access_token=None):
             return result
 
 async def verify_pending_device(access_token, pending_device_id):
-    """Verify a pending device when SecuredPendingDevice error occurs."""
     url = meeff.pending_device_url(pending_device_id)
     payload = {"locale": "en"}
     headers = meeff.headers(access_token)

@@ -1,14 +1,3 @@
-"""
-flow.py — The shared "run on current account / all accounts" callback flow.
-
-Lounge messages, chatroom messages and unsubscribing all follow the same steps:
-    <prefix>_current  → run on the active account
-    <prefix>_all      → ask for confirmation
-    <prefix>_confirm  → run on every account, one after another, then summarise
-    <prefix>_cancel   → drop the pending request
-
-Each feature supplies a `Flow` describing its wording and calls `handle_scope_callback`.
-"""
 
 from dataclasses import dataclass
 
@@ -17,21 +6,16 @@ import ui
 
 @dataclass(frozen=True)
 class Flow:
-    prefix: str                  # callback prefix: "lounge" / "chatroom" / "unsubscribe"
-    running: str                 # "Sending messages…"
-    result: str                  # "Messages sent" → "Messages sent: 3"
-    confirm_action: str          # "send the lounge message" → "You chose to <…> for all accounts"
-    cancelled_name: str          # "Lounge message" → "Lounge message cancelled."
-    pending_key: str | None = None   # state key holding the messages to send (None = no payload)
+    prefix: str
+    running: str
+    result: str
+    confirm_action: str
+    cancelled_name: str
+    pending_key: str | None = None
 
 
 async def handle_scope_callback(flow: Flow, callback_query, state, bot, user_id,
                                 get_current_account, get_tokens, run_fn) -> bool:
-    """Handle one of the four callbacks above. Returns True if `callback_query` was ours.
-
-    `run_fn(token, [messages,] status_message=, bot=, chat_id=, label=)` does the work for
-    one account and returns a count; the payload argument is passed only if the flow has one.
-    """
     data = callback_query.data
     if not data.startswith(flow.prefix + "_"):
         return False
@@ -98,7 +82,7 @@ async def handle_scope_callback(flow: Flow, callback_query, state, bot, user_id,
         )
         pop_pending()
 
-    else:  # cancel
+    else:
         await callback_query.answer(ui.CANCELLED)
         pop_pending()
         await callback_query.message.edit_text(ui.cancelled(flow.cancelled_name))

@@ -1,20 +1,3 @@
-"""
-db.py — SQLite backend
-
-Schema
-------
-profile         (user_id, token, name, active, email, filters_json, info_card, device_info_json)
-current_account (user_id, token)
-blocklists      (user_id, active)            -- per-user on/off flag
-blocklist_entries (user_id, target_id, kind) -- one row per blocked ID, kind = permanent|temporary
-settings        (user_id, explore_url, location)
-country_filters (user_id, enabled, mode, codes_json)
-
-The legacy permanent_json / temporary_json columns on `blocklists` are kept only so older
-backups still load; their contents are migrated into blocklist_entries on every (re)connect.
-
-DB file location is controlled by SQLITE_PATH env var (default: meeff.db).
-"""
 
 import os
 import json
@@ -39,9 +22,6 @@ DB_PATH = os.getenv("SQLITE_PATH", "meeff.db")
 _lock = asyncio.Lock()
 _conn: aiosqlite.Connection | None = None
 
-# Write-through caches for values read on every processed user but changed only by
-# explicit user action. This process is the only writer, so they cannot go stale;
-# they are dropped on restore/close.
 _blocklist_active_cache: dict[str, bool] = {}
 _country_filter_cache: dict[str, dict] = {}
 _explore_url_cache: dict[str, str | None] = {}
@@ -56,12 +36,6 @@ def _clear_caches() -> None:
 
 
 async def _ensure_schema() -> None:
-    """Create any missing tables and run column/trigger migrations on the live connection.
-
-    Called on every (re)connect — both at startup and after restore_db — so that an
-    older backup file (missing tables or columns added in later versions) is always
-    brought up to the current schema before the app uses it.
-    """
     await _conn.executescript("""
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
@@ -120,7 +94,6 @@ async def _ensure_schema() -> None:
 
 
 async def _migrate_add_location() -> None:
-    """Add settings.location ("lat,lng" set with /location) to databases created before it existed."""
     cur = await _conn.execute("PRAGMA table_info(settings)")
     if "location" not in [r["name"] for r in await cur.fetchall()]:
         logger.info("Migrating settings table: adding location column")
@@ -129,10 +102,6 @@ async def _migrate_add_location() -> None:
 
 
 async def _migrate_blocklist_blobs() -> None:
-    """Move legacy JSON-blob blocklists into blocklist_entries (idempotent).
-
-    Permanent entries are inserted first so an ID present in both lists stays permanent.
-    """
     cur = await _conn.execute(
         "SELECT user_id, permanent_json, temporary_json FROM blocklists "
         "WHERE permanent_json != '[]' OR temporary_json != '[]'"
@@ -162,7 +131,6 @@ async def _migrate_blocklist_blobs() -> None:
 
 
 async def init_db() -> None:
-    """Open the shared connection and create tables. Call once at startup."""
     global _conn
     _conn = await aiosqlite.connect(DB_PATH, check_same_thread=False)
     _conn.row_factory = aiosqlite.Row
@@ -171,21 +139,6 @@ async def init_db() -> None:
 
 
 async def _migrate_add_created_at() -> None:
-    """One-time migration: add created_at to profile if missing, backfill by rowid order.
-
-    SQLite forbids ALTER TABLE ... ADD COLUMN with a non-constant default (like
-    datetime('now')) on a table that already has rows, so we add the column plain,
-    then backfill in a separate UPDATE.
-
-    Rows created before this migration have no created_at value. We backfill them using
-    their rowid (SQLite's insertion-order proxy for a normal, non-WITHOUT-ROWID table) so
-    existing accounts keep their relative oldest->newest order.
-
-    A trigger handles all *future* inserts: the column default in CREATE TABLE only
-    applies to brand-new databases, not to a column added via ALTER TABLE, so without
-    this trigger every account added after migration would get created_at=NULL and
-    sort order would break again.
-    """
     cur = await _conn.execute("PRAGMA table_info(profile)")
     cols = [r["name"] for r in await cur.fetchall()]
     if "created_at" in cols:
@@ -210,11 +163,6 @@ async def _migrate_add_created_at() -> None:
 
 
 async def _ensure_created_at_trigger() -> None:
-    """Auto-populate created_at on insert for rows that didn't set it explicitly.
-
-    Needed because a column added via ALTER TABLE doesn't carry the CREATE TABLE
-    default, and several INSERT statements across this file don't list created_at.
-    """
     await _conn.execute(
         """CREATE TRIGGER IF NOT EXISTS trg_profile_created_at
            AFTER INSERT ON profile
@@ -227,7 +175,6 @@ async def _ensure_created_at_trigger() -> None:
 
 
 async def close_db() -> None:
-    """Cleanly close the shared connection (call on shutdown)."""
     global _conn
     _clear_caches()
     if _conn is not None:
@@ -298,7 +245,6 @@ async def set_account_active(user_id, token: str, active: bool) -> None:
 
 
 async def get_tokens(user_id) -> list[dict]:
-    """Return only active accounts, oldest first."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token, name, filters_json, active, email, created_at FROM profile "
@@ -309,7 +255,6 @@ async def get_tokens(user_id) -> list[dict]:
 
 
 async def get_all_tokens(user_id) -> list[dict]:
-    """Return all accounts regardless of active flag, oldest first."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token, name, filters_json, active, email, created_at FROM profile "
@@ -331,7 +276,6 @@ async def set_current_account(user_id, token: str) -> None:
 
 
 async def get_current_account(user_id) -> str | None:
-    """Return token only if it still exists and is active."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT token FROM current_account WHERE user_id=?", (str(user_id),)
@@ -495,11 +439,6 @@ async def _get_saved_location(uid: str) -> str | None:
 
 
 async def get_explore_location(user_id) -> "meeff.Location | None":
-    """Where to explore from: (lat, lng, is_custom), or None if no location is known.
-
-    A location set with /location wins (it is a custom location); otherwise the lat/lng
-    found in the Explore URL the user pasted is used.
-    """
     uid = str(user_id)
     saved = await _get_saved_location(uid)
     if saved:
@@ -511,7 +450,6 @@ async def get_explore_location(user_id) -> "meeff.Location | None":
 
 
 async def get_country_filter(user_id) -> dict:
-    """Return the user's country filter. The returned dict is a private copy."""
     uid = str(user_id)
     doc = _country_filter_cache.get(uid)
     if doc is None:
@@ -549,10 +487,6 @@ async def save_country_filter(user_id, doc: dict) -> None:
     _country_filter_cache[uid] = {"user_id": uid, "enabled": enabled, "mode": mode, "codes": codes}
 
 
-# ── Blocklist ────────────────────────────────────────────────────────────────
-# One row per blocked ID (blocklist_entries). Lookups and inserts are O(1) via the
-# (user_id, target_id) primary key, independent of how large the blocklist grows.
-
 async def get_blocklist_active(user_id) -> bool:
     uid = str(user_id)
     cached = _blocklist_active_cache.get(uid)
@@ -580,7 +514,6 @@ async def set_blocklist_active(user_id, active: bool) -> None:
 
 
 async def blocklist_counts(user_id) -> tuple[int, int]:
-    """Return (permanent_count, temporary_count)."""
     conn = _get_conn()
     cur = await conn.execute(
         "SELECT kind, COUNT(*) AS n FROM blocklist_entries WHERE user_id=? GROUP BY kind",
@@ -600,11 +533,6 @@ async def is_blocked(user_id, target_id: str) -> bool:
 
 
 async def check_blocklist(user_id, target_id: str) -> bool:
-    """Return True if `target_id` must be skipped.
-
-    Blocklist OFF: skip only if the ID is already on either list (read-only).
-    Blocklist ON:  atomically record the ID as temporary; skip if it was already present.
-    """
     uid = str(user_id)
     if not await get_blocklist_active(uid):
         return await is_blocked(uid, target_id)
@@ -620,11 +548,6 @@ async def check_blocklist(user_id, target_id: str) -> bool:
 
 
 async def add_to_blocklist(user_id, entry: str, list_name: str) -> None:
-    """Add entry to 'permanent' or 'temporary' blocklist.
-
-    Adding as permanent upgrades an existing temporary entry; adding as temporary never
-    downgrades a permanent one.
-    """
     assert list_name in ("permanent", "temporary")
     async with _lock:
         conn = _get_conn()
@@ -681,7 +604,6 @@ async def transfer_user_data(from_user_id, to_user_id) -> None:
             "SELECT 1 FROM blocklist_entries WHERE user_id=? AND kind='permanent' LIMIT 1", (from_id,)
         )
         if await cur3.fetchone():
-            # The destination's permanent blocklist is replaced by the source's.
             await conn.execute(
                 "DELETE FROM blocklist_entries WHERE user_id=? AND kind='permanent'", (to_id,)
             )
@@ -761,11 +683,6 @@ async def replace_token(user_id, old_token: str, new_token: str) -> None:
 
 
 def _snapshot_to_bytes(db_path: str) -> bytes:
-    """Blocking: copy the live DB with SQLite's online backup API and return the bytes.
-
-    Uses its own read connection (WAL allows concurrent readers), so it never touches the
-    shared aiosqlite connection. Meant to run in a worker thread.
-    """
     tmp_dir = tempfile.mkdtemp(prefix="meeff_backup_")
     tmp = os.path.join(tmp_dir, "snapshot.db")
     try:
@@ -783,8 +700,7 @@ def _snapshot_to_bytes(db_path: str) -> bytes:
 
 
 async def backup_db() -> bytes:
-    """Return a consistent binary snapshot without blocking the event loop."""
-    _get_conn()  # raises if the DB isn't initialised
+    _get_conn()
     return await asyncio.to_thread(_snapshot_to_bytes, DB_PATH)
 
 
@@ -797,7 +713,6 @@ def _stage_restore_file(data: bytes) -> str:
 
 
 async def restore_db(data: bytes) -> None:
-    """Replace live DB with uploaded bytes, then reconnect."""
     global _conn
     if data[:16] != b"SQLite format 3\x00":
         raise ValueError("Uploaded file is not a valid SQLite database.")

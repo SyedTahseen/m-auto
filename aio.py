@@ -1,14 +1,3 @@
-"""
-aio.py — All-in-One quick actions.
-
-Fixes over the original:
-- Removed module-level `user_states` dict that shadowed main.py's state;
-  requests are now tracked via asyncio.Task references stored per user_id.
-- Removed the hardcoded explore URL with a real user's latitude/longitude.
-- Eliminated duplicate fetch_users / run_requests implementations;
-  lounge/chatroom/unsubscribe actions delegate to their own modules.
-- Status updates use the shared ui.safe_edit helper, which never raises.
-"""
 
 import asyncio
 import logging
@@ -43,7 +32,6 @@ _AIO_PANEL = ui.panel("All-in-One")
 
 
 def _account_line(idx: int, name: str, status: str) -> str:
-    """'1. Name: status' — one line per account in every multi-account progress view."""
     return f"{idx + 1}. {ui.esc(name)}: {status}"
 
 
@@ -159,7 +147,6 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
 
 
 async def _run_for_all(user_id: int, bot, status_message_id: int, action_fn) -> None:
-    """Run action_fn(token, ...) for every active account and update status."""
     tokens = await get_tokens(user_id)
     lines: list[str] = []
 

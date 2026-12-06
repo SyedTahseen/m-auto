@@ -1,9 +1,3 @@
-"""
-blocklist.py — Per-user blocklist management (permanent + temporary).
-
-Storage lives in db.py (one indexed row per blocked ID), so every check here is O(1)
-no matter how large a blocklist grows.
-"""
 
 import logging
 
@@ -26,16 +20,10 @@ BLOCKLIST_MARKUP = InlineKeyboardMarkup(inline_keyboard=[
 
 
 async def should_skip_blocked(user_id, target_id: str) -> bool:
-    """Return True if `target_id` must be skipped.
-
-    Blocklist OFF: skip IDs already on either list.
-    Blocklist ON:  also record the ID as temporary, so it is only ever processed once.
-    """
     return await db.check_blocklist(user_id, target_id)
 
 
 async def is_user_blocked(user_id, target_id: str) -> bool:
-    """Read-only membership check against permanent + temporary lists (records nothing)."""
     return await db.is_blocked(user_id, target_id)
 
 
@@ -78,7 +66,6 @@ async def _panel_text(user_id) -> str:
 
 
 async def _send_blocklist_ui(target, edit: bool = True) -> None:
-    """Render the blocklist panel to a message or callback."""
     if isinstance(target, types.CallbackQuery):
         user_id = target.from_user.id
     else:
@@ -100,7 +87,6 @@ async def blocklist_command(message_or_callback, edit: bool = True) -> None:
 
 
 async def handle_blocklist_callback(callback_query: types.CallbackQuery) -> bool:
-    """Return True if handled."""
     data = callback_query.data
     user_id = callback_query.from_user.id
 
@@ -123,7 +109,6 @@ async def handle_blocklist_callback(callback_query: types.CallbackQuery) -> bool
             parse_mode="HTML",
         )
     except Exception as e:
-        # Pressing a button that doesn't change the panel is harmless.
         if "message is not modified" not in str(e):
             raise
     return True

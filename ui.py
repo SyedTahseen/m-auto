@@ -1,22 +1,3 @@
-"""
-ui.py — Single source of truth for how the bot looks and what it says.
-
-The standard
-------------
-Buttons    Title Case. Choosing scope is always [Current Account | All Accounts] / [Cancel],
-           confirming is always [Confirm] / [Cancel], and going up a level is always "Back".
-Panels     "<b>Title</b> — choose an option:"  (see `panel`).
-Status     "<b>[ RUNNING ]</b> — Account", "<b>[ DONE ]</b>", "<b>[ STOPPED ]</b>" headers
-           followed by "├" / "└" detail lines (see `status_header`, `tree`).
-Wording    Sentences end with a period (no exclamation marks), "…" is a single character,
-           failures read "<Action> failed: <reason>", cancellations read "<Thing> cancelled."
-Emoji      Status icons only: ⚠️ needs attention, ⏳ quota reached, ✅ nothing left,
-           🔒 logged out. No decorative emoji.
-Escaping   Every dynamic value placed into HTML text goes through `esc()`.
-
-Only labels and texts live here. `callback_data` values belong to the handlers that
-process them and are never changed by this module.
-"""
 
 import html
 import logging
@@ -31,11 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 def esc(value) -> str:
-    """HTML-escape any value for Telegram's HTML parse mode."""
     return html.escape(str(value))
 
-
-# ── Button labels ────────────────────────────────────────────────────────────
 
 BTN_CURRENT = "Current Account"
 BTN_ALL = "All Accounts"
@@ -55,7 +33,6 @@ def keyboard(*rows: list[InlineKeyboardButton]) -> InlineKeyboardMarkup:
 
 
 def scope_markup(prefix: str) -> InlineKeyboardMarkup:
-    """[Current Account | All Accounts] / [Cancel] → <prefix>_current / _all / _cancel."""
     return keyboard(
         [button(BTN_CURRENT, f"{prefix}_current"), button(BTN_ALL, f"{prefix}_all")],
         [button(BTN_CANCEL, f"{prefix}_cancel")],
@@ -63,7 +40,6 @@ def scope_markup(prefix: str) -> InlineKeyboardMarkup:
 
 
 def confirm_markup(prefix: str) -> InlineKeyboardMarkup:
-    """[Confirm] / [Cancel] → <prefix>_confirm / _cancel."""
     return keyboard(
         [button(BTN_CONFIRM, f"{prefix}_confirm")],
         [button(BTN_CANCEL, f"{prefix}_cancel")],
@@ -77,8 +53,6 @@ def back_markup(callback_data: str) -> InlineKeyboardMarkup:
 def stop_markup(callback_data: str) -> InlineKeyboardMarkup:
     return keyboard([button(BTN_STOP, callback_data)])
 
-
-# ── Standard messages ────────────────────────────────────────────────────────
 
 NOT_AUTHORIZED = "You are not authorized to use this bot."
 ADMINS_ONLY = "Admins only."
@@ -113,18 +87,11 @@ def account_logged_out(name: str) -> str:
     )
 
 
-# ── Builders ─────────────────────────────────────────────────────────────────
-
 def panel(title: str, prompt: str = "choose an option") -> str:
-    """'<b>Title</b> — choose an option:' (the standard menu / panel heading)."""
     return f"<b>{esc(title)}</b> — {prompt}:"
 
 
 def usage(command: str, *args: str) -> str:
-    """Plain-text usage hint, e.g. usage('add', 'person_id') → 'Usage: /add <person_id>'.
-
-    Plain text on purpose: send it WITHOUT parse_mode so the angle brackets stay literal.
-    """
     return "Usage: /" + " ".join([command, *(f"<{a}>" for a in args)])
 
 
@@ -133,7 +100,6 @@ def cancelled(what: str) -> str:
 
 
 def account_status(name: str, text: str) -> str:
-    """'<b>Account:</b> NAME' followed by a status line (HTML)."""
     return f"<b>Account:</b> {esc(name)}\n{text}"
 
 
@@ -142,7 +108,6 @@ def accounts_line(names) -> str:
 
 
 def confirm_all_text(action: str, names) -> str:
-    """Confirmation screen shown before running something on every account (HTML)."""
     return (
         f"You chose to {action} for all accounts:\n"
         f"{accounts_line(names)}\n\n"
@@ -151,7 +116,6 @@ def confirm_all_text(action: str, names) -> str:
 
 
 def multi_summary(total_accounts: int, headline: str, per_account) -> str:
-    """Final summary after running on several accounts (HTML)."""
     return (
         f"<b>Total Accounts:</b> {total_accounts}\n"
         f"{headline}\n"
@@ -160,13 +124,11 @@ def multi_summary(total_accounts: int, headline: str, per_account) -> str:
 
 
 def status_header(label: str, account: str | None = None) -> str:
-    """'<b>[ LABEL ]</b>' or '<b>[ LABEL ]</b> — Account' (HTML)."""
     head = f"<b>[ {esc(label)} ]</b>"
     return f"{head} — {esc(account)}" if account else head
 
 
 def tree(items: list[tuple[str, object]]) -> str:
-    """Render ('Sent', 3), ('Skipped', 1) as '├ Sent: 3' / '└ Skipped: 1'."""
     lines = []
     for i, (name, value) in enumerate(items):
         glyph = "└" if i == len(items) - 1 else "├"
@@ -175,15 +137,11 @@ def tree(items: list[tuple[str, object]]) -> str:
 
 
 def progress_text(label: str | None, items: list[tuple[str, object]]) -> str:
-    """Progress block for a running job: optional account line plus a tree of counters (HTML)."""
     body = tree(items)
     return f"<b>Account:</b> {esc(label)}\n{body}" if label else body
 
 
-# ── Formatting ───────────────────────────────────────────────────────────────
-
 def time_ago(dt_str: str | None) -> str:
-    """'5 min ago' for an ISO timestamp (or 'N/A' / 'unknown')."""
     if not dt_str:
         return "N/A"
     try:
@@ -201,15 +159,7 @@ def time_ago(dt_str: str | None) -> str:
         return "unknown"
 
 
-# ── Safe message editing ─────────────────────────────────────────────────────
-
 async def safe_edit(bot, chat_id, message_id, text, reply_markup=None, parse_mode="HTML") -> None:
-    """Edit a message, never raising.
-
-    Progress updates race with the user pressing buttons, deleted messages and Telegram's
-    flood control, none of which should interrupt the job being reported on. "Message is not
-    modified" (an identical edit) is expected and silent; anything else is logged.
-    """
     try:
         await bot.edit_message_text(
             chat_id=chat_id, message_id=message_id, text=text,

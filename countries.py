@@ -1,9 +1,3 @@
-"""
-countries.py — Country filter management (include / exclude mode).
-
-Previously used a separate MongoDB collection. Now uses the country_filters
-table in the shared SQLite database via db.py helper functions.
-"""
 
 import logging
 
@@ -17,7 +11,6 @@ logger = logging.getLogger(__name__)
 
 
 def _extract_nat_code(user: dict) -> str | None:
-    """Extract an ISO-2 nationality code from a Meeff user object."""
     nat = user.get("nationalityCode") or user.get("locale")
     if not nat:
         return None
@@ -29,14 +22,6 @@ def _extract_nat_code(user: dict) -> str | None:
 
 
 async def should_include_user(user_id: int, user: dict) -> bool:
-    """
-    Return True if this user should be processed (not filtered out).
-
-    - Filter disabled  → always include
-    - mode == "exclude" → include unless nat_code is in the list
-    - mode == "include" → include only if nat_code is in the list
-                          (users with unknown country are skipped)
-    """
     doc = await get_country_filter(user_id)
 
     if not doc.get("enabled", True):
@@ -55,7 +40,6 @@ async def should_include_user(user_id: int, user: dict) -> bool:
 
 
 async def toggle_country_codes(user_id: int, codes: list) -> tuple[list, list]:
-    """Toggle each code: add if absent, remove if present. Returns (added, removed)."""
     doc = await get_country_filter(user_id)
     existing = set(doc.get("codes", []))
     added, removed = [], []
@@ -121,10 +105,6 @@ def _format_toggle_result(added: list, removed: list) -> str:
 
 
 async def countries_command_handler(message: types.Message) -> None:
-    """
-    /countries              → show status panel
-    /countries PK RU US     → toggle each code
-    """
     user_id = message.chat.id
     parts = message.text.strip().split()
     codes = parts[1:]
@@ -149,7 +129,6 @@ async def countries_command_handler(message: types.Message) -> None:
 
 
 async def handle_countries_callback(callback_query: types.CallbackQuery) -> bool:
-    """Return True if the callback was handled."""
     data = callback_query.data or ""
     prefixes = ("ctry_toggle_enabled:", "ctry_toggle_mode:", "ctry_clear:")
     if not any(data.startswith(p) for p in prefixes):

@@ -1,13 +1,3 @@
-"""
-requests.py — Friend-request runner (single account and parallel all-accounts modes).
-
-Key improvements over the original:
-- Eliminated duplicated blocklist / country-filter logic between the two
-  worker paths by extracting a _should_skip() helper.
-- Safe JSON parsing on API responses (content_type=None everywhere).
-- Shared aiohttp session per worker run (was creating a new session per user).
-- Rate-limit (LikeExceeded) stops cleanly without busy-looping.
-"""
 
 import asyncio
 import json
@@ -29,16 +19,16 @@ logger = logging.getLogger(__name__)
 
 
 class MissingLocationError(Exception):
-    """Raised when no explore URL has been saved for the user."""
+    pass
 
 class RequestExceededError(Exception):
-    """Raised when the API returns HTTP 429 / errorCode RequestExceeded."""
+    pass
 
 class NoMoreUsersError(Exception):
-    """Raised when the API returns an empty user list with hasMore=false."""
+    pass
 
 class AuthRequiredError(Exception):
-    """Raised when the API returns errorCode AuthRequired (token expired / logged out)."""
+    pass
 
 
 _FILTER_PUSH_INTERVAL = 7
@@ -48,15 +38,12 @@ SPEED_LEVELS: dict[str, tuple[str, float]] = {
     "turbo":   ("Turbo (0.02s)", 0.02),
 }
 
-# Telegram allows roughly one message per second per chat, and edits of the status
-# message count towards it. Progress edits (every UPDATE_INTERVAL) plus profile cards
-# (every CARD_MIN_INTERVAL) therefore stay well under one call per second.
 UPDATE_INTERVAL = 3
 CARD_MIN_INTERVAL = 2.0
 _TG_MESSAGE_LIMIT = 4096
 _CARD_SEPARATOR = "\n\n"
-_CARD_MAX_BACKLOG = 3 * _TG_MESSAGE_LIMIT   # characters held back before old cards are dropped
-_CARD_MAX_FLUSH_WAIT = 10.0                 # longest flood-wait we will sit out at the end of a run
+_CARD_MAX_BACKLOG = 3 * _TG_MESSAGE_LIMIT
+_CARD_MAX_FLUSH_WAIT = 10.0
 
 
 REQUESTS_CHOICE_MARKUP = ui.scope_markup("requests")
@@ -136,7 +123,6 @@ def _format_result_single(account_name: str, added: int, skipped: int,
 
 
 def _account_result_line(i: int, name: str, acc: dict) -> str:
-    """'1. Name: 5 sent, 2 skipped (status)' — shared by the live and final multi-account views."""
     s = f"{i + 1}. {ui.esc(name)}: {acc['added']} sent, {acc['skipped']} skipped"
     if acc.get("exceeded"):
         s += " <b>(⏳ Quota Reached)</b>"
@@ -164,17 +150,6 @@ def _format_result(accounts: list[dict], names: list[str],
 
 
 class CardBuffer:
-    """Delivers profile cards to one chat without tripping Telegram's flood control.
-
-    Sending one message per processed user (up to ~50/s at Turbo speed) gets rate-limited,
-    which silently drops cards and delays the bot's replies to button presses. Instead,
-    cards are collected and sent at most once per `min_interval` seconds, several to a
-    message (up to Telegram's 4096-character limit). At slow speeds every card still goes
-    out immediately on its own. If the backlog outgrows a few messages the oldest cards
-    are dropped and a one-line note says how many.
-
-    Share one instance between all workers of a run: the limit is per chat.
-    """
 
     def __init__(self, bot, chat_id, min_interval: float = CARD_MIN_INTERVAL):
         self._bot = bot
@@ -216,7 +191,6 @@ class CardBuffer:
             await self._bot.send_message(self._chat_id, chunk, parse_mode="HTML")
             self._last_sent = time.monotonic()
         except TelegramRetryAfter as e:
-            # Keep the cards; try again once Telegram's wait is over.
             self._blocked_until = time.monotonic() + e.retry_after
             self._pending.insert(0, chunk)
             self._pending_chars += len(chunk)
@@ -225,11 +199,9 @@ class CardBuffer:
             self._last_sent = time.monotonic()
 
     async def flush(self, force: bool = False) -> None:
-        """Send due cards. `force=True` drains everything (end of run), pacing the messages."""
         if not self._pending and not (force and self._dropped):
             return
         if not force:
-            # Non-blocking: if another worker is already sending, let it.
             if self._lock.locked() or time.monotonic() < self._ready_at():
                 return
             async with self._lock:
@@ -257,7 +229,6 @@ class CardBuffer:
 
 
 async def _send_like(session: aiohttp.ClientSession, headers: dict, target_id: str) -> dict | None:
-    """Send one like. Returns the parsed response, or None on a network/parse error."""
     try:
         _, body = await meeff.like(session, headers, target_id)
         return body
@@ -304,10 +275,6 @@ async def _push_filters(session: aiohttp.ClientSession, user_id, token: str) -> 
 
 
 async def _should_skip(user_id, user_data: dict) -> bool:
-    """
-    Return True if this user should be skipped.
-    Checks blocklist (active mode adds to temporary list) and country filter.
-    """
     if await should_skip_blocked(user_id, user_data["_id"]):
         return True
     return not await should_include_user(user_id, user_data)
@@ -385,7 +352,6 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
 
                 data = await _send_like(session, headers, user["_id"])
                 if data is None:
-                    # Network error: don't count it, and back off briefly.
                     await asyncio.sleep(1)
                     continue
 
@@ -433,7 +399,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
     state["account_names"] = names
     last_text: str | None = None
     last_update_time = 0
-    cards = CardBuffer(bot, user_id)  # one buffer for all workers: the limit is per chat
+    cards = CardBuffer(bot, user_id)
 
     async def _update(force: bool = False) -> None:
         nonlocal last_text, last_update_time
@@ -716,7 +682,6 @@ async def handle_requests_callback(
         state["finalized"] = True
         state["running"] = False
         state["stopped_by_user"] = True
-        # Answer first so the button reacts instantly; unpinning is a slower API call.
         await callback_query.answer(ui.STOPPING)
         pin_id = state.pop("pinned_message_id", None)
         if pin_id:

@@ -1,6 +1,3 @@
-"""
-unsubscribe.py — Unsubscribe from all chatrooms.
-"""
 
 import asyncio
 import logging
@@ -13,7 +10,6 @@ from chatroom import fetch_chatrooms
 import meeff
 
 logger = logging.getLogger(__name__)
-
 
 
 async def _unsubscribe_chatroom(session: aiohttp.ClientSession, token: str,
@@ -29,7 +25,6 @@ async def _unsubscribe_chatroom(session: aiohttp.ClientSession, token: str,
 
 async def unsubscribe_everyone(token: str, status_message=None,
                                bot=None, chat_id=None, label: str | None = None) -> int:
-    """Unsubscribe from every chatroom. Returns the total number unsubscribed."""
     total_unsubscribed = 0
     from_date: str | None = None
 
