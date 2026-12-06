@@ -11,6 +11,7 @@ from bot.core import meeff
 from bot.features.blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
 from bot.core.db import get_explore_location
 from bot.features.requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
+from bot.core import net
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ async def run_all_countries_token(user_id, state: dict, bot,
     last_edit = 0.0
 
     last_swiped: list[str] = []
-    async with aiohttp.ClientSession() as session:
+    async with net.new_session() as session:
         for country_code in COUNTRIES:
             if not state.get("running"):
                 break

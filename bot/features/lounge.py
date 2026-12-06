@@ -8,6 +8,7 @@ from bot import ui
 from bot.features.chatroom import send_chat_message
 from bot.core import meeff
 from bot.flow import Flow, handle_scope_callback
+from bot.core import net
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ async def send_lounge(token: str, messages="hi",
     sent_count = 0
     total_users = 0
 
-    async with aiohttp.ClientSession() as session:
+    async with net.new_session() as session:
         while True:
             users = await _fetch_lounge_users(session, token)
             if not users:

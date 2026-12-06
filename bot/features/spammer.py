@@ -11,9 +11,10 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from bot.core import meeff
 from bot import ui
 from bot.core.db import set_token, set_info_card, set_user_filters, set_device_info
-from bot.core.net import shared_session
 from bot.core.device_info import random_device_info
 from bot.features.signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
+from bot.core import net
+from bot.core.net import shared_session
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +81,7 @@ async def check_many_emails(emails, needed, concurrency=20):
     found_lock = asyncio.Lock()
     stop_event = asyncio.Event()
 
-    connector = aiohttp.TCPConnector(limit=concurrency)
-    async with aiohttp.ClientSession(connector=connector) as session:
+    async with net.new_session(limit=concurrency) as session:
         async def worker(email):
             if stop_event.is_set():
                 return

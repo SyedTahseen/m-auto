@@ -7,6 +7,7 @@ import aiohttp
 from bot import ui
 from bot.core import meeff
 from bot.flow import Flow, handle_scope_callback
+from bot.core import net
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +62,7 @@ async def send_message_to_everyone(token: str, messages,
     total_chatrooms = 0
     from_date: str | None = None
 
-    connector = aiohttp.TCPConnector(limit=30)
-    async with aiohttp.ClientSession(connector=connector) as session:
+    async with net.new_session(limit=30) as session:
         while True:
             rooms, next_from_date = await fetch_chatrooms(session, token, from_date)
             if not rooms:

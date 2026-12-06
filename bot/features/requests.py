@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup
 
 from bot import ui
-from bot.core import meeff
+from bot.core import meeff, net
 from bot.features.blocklist import should_skip_blocked
 from bot.features.countries import should_include_user
 from bot.core.db import get_user_filters, get_explore_location
@@ -304,9 +304,8 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             await ui.safe_edit(bot, user_id, state["status_message_id"], text, STOP_MARKUP)
 
     headers = meeff.headers(token)
-    connector = aiohttp.TCPConnector(limit=10)
     last_swiped: list[str] = []
-    async with aiohttp.ClientSession(connector=connector) as session:
+    async with net.new_session(limit=10) as session:
         while state.get("running", True):
             try:
                 users = await _fetch_users(session, token, user_id, last_swiped)
@@ -417,9 +416,8 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
         token = token_obj["token"]
         sent_since_filter = 0
         headers = meeff.headers(token)
-        connector = aiohttp.TCPConnector(limit=10)
         last_swiped: list[str] = []
-        async with aiohttp.ClientSession(connector=connector) as session:
+        async with net.new_session(limit=10) as session:
             while acc["running"] and state.get("running", True):
                 try:
                     users = await _fetch_users(session, token, user_id, last_swiped)

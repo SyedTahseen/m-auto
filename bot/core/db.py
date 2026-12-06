@@ -79,6 +79,12 @@ async def _ensure_schema() -> None:
             location    TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS proxies (
+            id     INTEGER PRIMARY KEY AUTOINCREMENT,
+            url    TEXT NOT NULL UNIQUE,
+            active INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS country_filters (
             user_id   TEXT PRIMARY KEY,
             enabled   INTEGER NOT NULL DEFAULT 1,
@@ -697,6 +703,45 @@ def _snapshot_to_bytes(db_path: str) -> bytes:
             return f.read()
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+async def list_proxies() -> list[dict]:
+    cur = await _get_conn().execute("SELECT id, url, active FROM proxies ORDER BY id")
+    return [{"id": r["id"], "url": r["url"], "active": bool(r["active"])} for r in await cur.fetchall()]
+
+
+async def add_proxy(url: str) -> int | None:
+    async with _lock:
+        conn = _get_conn()
+        cur = await conn.execute("INSERT OR IGNORE INTO proxies (url) VALUES (?)", (url,))
+        await conn.commit()
+        return cur.lastrowid if cur.rowcount else None
+
+
+async def delete_proxy(proxy_id: int) -> bool:
+    async with _lock:
+        conn = _get_conn()
+        cur = await conn.execute("DELETE FROM proxies WHERE id=?", (proxy_id,))
+        await conn.commit()
+        return cur.rowcount > 0
+
+
+async def set_active_proxy(proxy_id: int | None) -> bool:
+    async with _lock:
+        conn = _get_conn()
+        if proxy_id is not None:
+            cur = await conn.execute("SELECT 1 FROM proxies WHERE id=?", (proxy_id,))
+            if await cur.fetchone() is None:
+                return False
+        await conn.execute("UPDATE proxies SET active = CASE WHEN id = ? THEN 1 ELSE 0 END", (proxy_id,))
+        await conn.commit()
+        return True
+
+
+async def get_active_proxy() -> str | None:
+    cur = await _get_conn().execute("SELECT url FROM proxies WHERE active=1 LIMIT 1")
+    row = await cur.fetchone()
+    return row["url"] if row else None
 
 
 async def backup_db() -> bytes:

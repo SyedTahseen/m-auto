@@ -2,7 +2,6 @@
 import asyncio
 import logging
 
-import aiohttp
 from aiogram import types
 
 from bot.core import meeff
@@ -13,6 +12,7 @@ from bot.features.lounge import send_lounge
 from bot.features.chatroom import send_message_to_everyone
 from bot.features.unsubscribe import unsubscribe_everyone
 from bot.features.countries import should_include_user
+from bot.core import net
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
             text=text, reply_markup=_aio_processing_markup, parse_mode="HTML",
         )
 
-    async with aiohttp.ClientSession() as session:
+    async with net.new_session() as session:
         for idx, token_info in enumerate(tokens):
             token = token_info["token"]
             name = token_info.get("name", f"Account {idx + 1}")

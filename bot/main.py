@@ -33,6 +33,7 @@ from bot.features.blocklist import (
     blocklist_command, handle_blocklist_callback,
     add_to_permanent_blocklist, is_user_blocked,
 )
+from bot.features.proxy import apply_saved_proxy, handle_proxy_callback, proxy_command_handler
 from bot.features.signup import signup_callback_handler, signup_message_handler
 from bot.features.spammer import spammer_command, spammer_message_handler, spammer_callback_handler
 from bot.core.device_info import random_device_info
@@ -96,6 +97,7 @@ def get_tools_markup() -> InlineKeyboardMarkup:
             ui.button("Blocklist", "settings_blocklist"),
         ],
         [ui.button("Sign Up", "signup_go"), ui.button("Sign In", "signin_go")],
+        [ui.button("Proxy", "proxy_open")],
         [ui.button("Backup DB", "db_backup"), ui.button("Restore DB", "db_restore")],
         [ui.button(ui.BTN_BACK, "back_to_start")],
     )
@@ -310,6 +312,17 @@ async def location_command(message: types.Message) -> None:
     await message.reply(f"Location saved: {lat}, {lng}.")
 
 
+@router.message(Command("proxy"))
+async def proxy_command(message: types.Message) -> None:
+    if not has_valid_access(message.chat.id):
+        await message.reply(ui.NOT_AUTHORIZED)
+        return
+    if not is_admin(message.chat.id):
+        await message.reply(ui.ADMINS_ONLY)
+        return
+    await proxy_command_handler(message)
+
+
 @router.message(Command("block"))
 async def blockadd_command(message: types.Message) -> None:
     user_id = message.chat.id
@@ -456,6 +469,7 @@ async def handle_main_message(message: types.Message) -> None:
             buf = io.BytesIO()
             await bot.download_file(file_info.file_path, buf)
             await restore_db(buf.getvalue())
+            await apply_saved_proxy()
             await status_msg.edit_text("Database restored.")
         except ValueError as e:
             await status_msg.edit_text(f"Invalid file: {e}")
@@ -553,6 +567,8 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
     if await handle_chatroom_callback(callback_query, state, bot, user_id, get_current_account, get_tokens, send_message_to_everyone):
         return
     if await handle_lounge_callback(callback_query, state, bot, user_id, get_current_account, get_tokens, send_lounge):
+        return
+    if await handle_proxy_callback(callback_query, is_admin(user_id)):
         return
     if callback_query.data.startswith("aio_"):
         await aio_callback_handler(callback_query)
@@ -706,6 +722,7 @@ async def set_bot_commands() -> None:
         BotCommand(command="lounge",    description="Message everyone in the lounge"),
         BotCommand(command="chatroom",  description="Message everyone in your chatrooms"),
         BotCommand(command="skip",      description="Unsubscribe from all chatrooms"),
+        BotCommand(command="proxy",     description="Manage the proxy for Meeff requests (admin)"),
         BotCommand(command="location",  description="Set the location Explore searches from"),
         BotCommand(command="add",       description="Add a person by ID"),
         BotCommand(command="block",     description="Permanently block a user by ID"),
@@ -721,6 +738,7 @@ async def set_bot_commands() -> None:
 
 async def main() -> None:
     await init_db()
+    await apply_saved_proxy()
     await set_bot_commands()
     dp.include_router(router)
     try:
