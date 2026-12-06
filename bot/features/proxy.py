@@ -125,7 +125,7 @@ async def _activate(proxy_id: int | None, proxies: list[dict]) -> str:
     except net.ProxyUnavailableError as exc:
         await set_active_proxy(None)
         net.set_proxy(None)
-        return f"⚠️ {ui.esc(exc)}"
+        return f"⚠️ {exc}"
     return "Switched to direct connection." if proxy_id is None else "Proxy activated."
 
 
@@ -159,7 +159,7 @@ async def proxy_command_handler(message: types.Message) -> None:
             await message.reply(ui.usage(f"proxy {action}", "n") + "\nNumbers are shown in /proxy.")
             return
         if action == "use":
-            note = await _activate(target["id"], proxies)
+            note = ui.esc(await _activate(target["id"], proxies))
         else:
             await delete_proxy(target["id"])
             if target["active"]:
