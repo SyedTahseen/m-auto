@@ -20,15 +20,15 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup
 
 import ui
-from net import API_HEADERS
+import meeff
 from blocklist import should_skip_blocked
 from countries import should_include_user
-from db import get_user_filters, get_explore_url
+from db import get_user_filters, get_explore_location
 
 logger = logging.getLogger(__name__)
 
 
-class MissingExploreUrlError(Exception):
+class MissingLocationError(Exception):
     """Raised when no explore URL has been saved for the user."""
 
 class RequestExceededError(Exception):
@@ -41,8 +41,6 @@ class AuthRequiredError(Exception):
     """Raised when the API returns errorCode AuthRequired (token expired / logged out)."""
 
 
-_MEEFF_ANSWER_URL = "https://api.meeff.com/user/undoableAnswer/v5/?userId={user_id}&isOkay=1"
-_MEEFF_FILTER_URL = "https://api.meeff.com/user/updateFilter/v1"
 _FILTER_PUSH_INTERVAL = 7
 
 SPEED_LEVELS: dict[str, tuple[str, float]] = {
@@ -261,33 +259,31 @@ class CardBuffer:
 async def _send_like(session: aiohttp.ClientSession, headers: dict, target_id: str) -> dict | None:
     """Send one like. Returns the parsed response, or None on a network/parse error."""
     try:
-        async with session.get(_MEEFF_ANSWER_URL.format(user_id=target_id), headers=headers) as resp:
-            return await resp.json(content_type=None)
+        _, body = await meeff.like(session, headers, target_id)
+        return body
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
         logger.warning("like request failed for %s: %s", target_id, e)
         return None
 
 
-async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id=None) -> list:
-    url = await get_explore_url(user_id) if user_id is not None else None
-    if not url:
-        raise MissingExploreUrlError()
-    headers = {"meeff-access-token": token, "Connection": "keep-alive"}
+async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id=None,
+                       last_swiped=()) -> list:
+    location = await get_explore_location(user_id) if user_id is not None else None
+    if not location:
+        raise MissingLocationError()
     try:
-        async with session.get(url, headers=headers) as resp:
-            if resp.status == 429:
-                raise RequestExceededError()
-            body = await resp.json(content_type=None)
-            error_code = body.get("errorCode")
-            if error_code == "RequestExceeded":
-                raise RequestExceededError()
-            if error_code == "AuthRequired":
-                raise AuthRequiredError()
-            users = body.get("users", [])
-            if not users and not body.get("hasMore", True):
-                raise NoMoreUsersError()
-            return users
-    except (MissingExploreUrlError, RequestExceededError, NoMoreUsersError, AuthRequiredError):
+        result = await meeff.explore(session, token, location, last_swiped)
+        if result.status == 429 or result.error_code == "RequestExceeded":
+            raise RequestExceededError()
+        if result.error_code == "AuthRequired":
+            raise AuthRequiredError()
+        if result.status != 200:
+            logger.warning("explore failed: HTTP %s %s", result.status, result.error_code)
+            return []
+        if not result.users:
+            raise NoMoreUsersError()
+        return result.users
+    except (MissingLocationError, RequestExceededError, NoMoreUsersError, AuthRequiredError):
         raise
     except Exception as e:
         logger.warning("fetch_users error: %s", e)
@@ -298,9 +294,9 @@ async def _push_filters(session: aiohttp.ClientSession, user_id, token: str) -> 
     filters = await get_user_filters(user_id, token)
     if not filters:
         return
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     try:
-        async with session.post(_MEEFF_FILTER_URL, data=json.dumps(filters), headers=headers) as resp:
+        async with session.post(meeff.FILTER_URL, data=json.dumps(filters), headers=headers) as resp:
             if resp.status != 200:
                 logger.warning("filter push failed: %s", resp.status)
     except Exception as e:
@@ -340,19 +336,20 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             last_update_time = now
             await ui.safe_edit(bot, user_id, state["status_message_id"], text, STOP_MARKUP)
 
-    headers = {"meeff-access-token": token, "Connection": "keep-alive"}
+    headers = meeff.headers(token)
     connector = aiohttp.TCPConnector(limit=10)
+    last_swiped: list[str] = []
     async with aiohttp.ClientSession(connector=connector) as session:
         while state.get("running", True):
             try:
-                users = await _fetch_users(session, token, user_id)
-            except MissingExploreUrlError:
+                users = await _fetch_users(session, token, user_id, last_swiped)
+            except MissingLocationError:
                 state["running"] = False
                 state["finalized"] = True
                 await cards.flush(force=True)
                 await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
-                    ui.NO_EXPLORE_URL,
+                    ui.NO_LOCATION,
                 )
                 return
             except RequestExceededError:
@@ -375,6 +372,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             if not users:
                 await asyncio.sleep(2)
                 continue
+            last_swiped = [u["_id"] for u in users]
 
             for user in users:
                 if not state.get("running", True):
@@ -452,18 +450,19 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
         acc = accounts[idx]
         token = token_obj["token"]
         sent_since_filter = 0
-        headers = {"meeff-access-token": token, "Connection": "keep-alive"}
+        headers = meeff.headers(token)
         connector = aiohttp.TCPConnector(limit=10)
+        last_swiped: list[str] = []
         async with aiohttp.ClientSession(connector=connector) as session:
             while acc["running"] and state.get("running", True):
                 try:
-                    users = await _fetch_users(session, token, user_id)
-                except MissingExploreUrlError:
+                    users = await _fetch_users(session, token, user_id, last_swiped)
+                except MissingLocationError:
                     acc["running"] = False
                     state["running"] = False
                     await ui.safe_edit(
                         bot, user_id, status_message_id,
-                        ui.NO_EXPLORE_URL,
+                        ui.NO_LOCATION,
                     )
                     return
                 except RequestExceededError:
@@ -484,6 +483,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                 if not users:
                     await asyncio.sleep(2)
                     continue
+                last_swiped = [u["_id"] for u in users]
 
                 for user in users:
                     if not acc["running"] or not state.get("running", True):

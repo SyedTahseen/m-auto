@@ -14,11 +14,11 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import ui
 from db import get_current_account, get_user_filters, set_user_filters
-from net import API_HEADERS, shared_session
+import meeff
+from net import shared_session
 
 logger = logging.getLogger(__name__)
 
-MEEFF_FILTER_URL = "https://api.meeff.com/user/updateFilter/v1"
 
 NATIONALITY_COUNTRIES = [
     ("RU", "🇷🇺"), ("UA", "🇺🇦"), ("BY", "🇧🇾"), ("IR", "🇮🇷"), ("PH", "🇵🇭"),
@@ -167,9 +167,9 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
 
     await set_user_filters(user_id, token, filter_data)
 
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     async with shared_session() as session:
-        async with session.post(MEEFF_FILTER_URL, data=json.dumps(filter_data), headers=headers) as resp:
+        async with session.post(meeff.FILTER_URL, data=json.dumps(filter_data), headers=headers) as resp:
             if resp.status == 200:
                 await callback_query.message.edit_text(
                     f"{confirm_msg}\n\n<b>Filters</b> — set your preferences:",

@@ -9,18 +9,16 @@ import aiohttp
 
 import ui
 from chatroom import send_chat_message
-from net import API_HEADERS
+import meeff
 from flow import Flow, handle_scope_callback
 
 logger = logging.getLogger(__name__)
 
-LOUNGE_URL = "https://api.meeff.com/lounge/dashboard/v1"
-OPEN_CHATROOM_URL = "https://api.meeff.com/chatroom/open/v2"
 
 
 async def _fetch_lounge_users(session: aiohttp.ClientSession, token: str) -> list:
-    headers = {**API_HEADERS, "meeff-access-token": token}
-    async with session.get(LOUNGE_URL, params={"locale": "en"}, headers=headers) as resp:
+    headers = meeff.headers(token, json_body=False)
+    async with session.get(meeff.LOUNGE_URL, params={"locale": "en"}, headers=headers) as resp:
         if resp.status != 200:
             logger.error("Failed to fetch lounge users: %s", resp.status)
             return []
@@ -28,9 +26,9 @@ async def _fetch_lounge_users(session: aiohttp.ClientSession, token: str) -> lis
 
 
 async def _open_chatroom(session: aiohttp.ClientSession, token: str, waiting_room_id: str) -> str | None:
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     payload = {"waitingRoomId": waiting_room_id, "locale": "en"}
-    async with session.post(OPEN_CHATROOM_URL, json=payload, headers=headers) as resp:
+    async with session.post(meeff.OPEN_CHATROOM_URL, json=payload, headers=headers) as resp:
         if resp.status not in (200,):
             logger.error("Failed to open chatroom for %s: %s", waiting_room_id, resp.status)
             return None

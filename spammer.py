@@ -11,6 +11,7 @@ from datetime import datetime
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
+import meeff
 import ui
 from db import set_token, set_info_card, set_user_filters, set_device_info
 from net import shared_session
@@ -60,13 +61,9 @@ def generate_gmail_dot_variants(email):
 
 
 async def _check_email_available(session: aiohttp.ClientSession, email: str) -> bool:
-    url = "https://api.meeff.com/user/checkEmail/v1"
+    url = meeff.CHECK_EMAIL_URL
     payload = {"email": email, "locale": "en"}
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'content-type': "application/json; charset=utf-8",
-    }
+    headers = meeff.headers()
     try:
         async with session.post(url, json=payload, headers=headers) as resp:
             try:
@@ -394,14 +391,9 @@ async def spammer_callback_handler(callback: CallbackQuery):
                     try:
                         async with shared_session() as _session:
                             async with _session.post(
-                                "https://api.meeff.com/user/updateFilter/v1",
+                                meeff.FILTER_URL,
                                 json=filters,
-                                headers={
-                                    "User-Agent": "okhttp/4.12.0",
-                                    "Accept-Encoding": "gzip",
-                                    "meeff-access-token": access_token,
-                                    "content-type": "application/json; charset=utf-8",
-                                },
+                                headers=meeff.headers(access_token),
                             ) as _resp:
                                 if _resp.status != 200:
                                     logger.warning("Filter push failed for %s: %s", email, _resp.status)

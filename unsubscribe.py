@@ -10,18 +10,17 @@ import aiohttp
 import ui
 from flow import Flow, handle_scope_callback
 from chatroom import fetch_chatrooms
-from net import API_HEADERS
+import meeff
 
 logger = logging.getLogger(__name__)
 
-UNSUBSCRIBE_URL = "https://api.meeff.com/chatroom/unsubscribe/v1"
 
 
 async def _unsubscribe_chatroom(session: aiohttp.ClientSession, token: str,
                                 chatroom_id: str) -> bool:
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     payload = {"chatRoomId": chatroom_id, "locale": "en"}
-    async with session.post(UNSUBSCRIBE_URL, json=payload, headers=headers) as resp:
+    async with session.post(meeff.UNSUBSCRIBE_URL, json=payload, headers=headers) as resp:
         if resp.status != 200:
             logger.error("Failed to unsubscribe chatroom %s: %s", chatroom_id, resp.status)
             return False

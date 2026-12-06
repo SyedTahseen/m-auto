@@ -8,30 +8,27 @@ import logging
 import aiohttp
 
 import ui
-from net import API_HEADERS
+import meeff
 from flow import Flow, handle_scope_callback
 
 logger = logging.getLogger(__name__)
 
-CHATROOM_URL = "https://api.meeff.com/chatroom/dashboard/v1"
-MORE_CHATROOMS_URL = "https://api.meeff.com/chatroom/more/v1"
-SEND_MESSAGE_URL = "https://api.meeff.com/chat/send/v2"
 
 
 async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
                           from_date: str | None = None) -> tuple[list, str | None]:
     """Fetch one page of chatrooms. Returns (rooms, next_from_date)."""
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token, json_body=from_date is not None)
     if from_date is None:
         params = {"locale": "en"}
-        async with session.get(CHATROOM_URL, params=params, headers=headers) as resp:
+        async with session.get(meeff.CHATROOM_URL, params=params, headers=headers) as resp:
             if resp.status != 200:
                 logger.error("Failed to fetch chatrooms: %s", resp.status)
                 return [], None
             data = await resp.json(content_type=None)
     else:
         payload = {"fromDate": from_date, "locale": "en"}
-        async with session.post(MORE_CHATROOMS_URL, json=payload, headers=headers) as resp:
+        async with session.post(meeff.MORE_CHATROOMS_URL, json=payload, headers=headers) as resp:
             if resp.status != 200:
                 logger.error("Failed to fetch more chatrooms: %s", resp.status)
                 return [], None
@@ -41,9 +38,9 @@ async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
 
 async def send_chat_message(session: aiohttp.ClientSession, token: str,
                         chatroom_id: str, message: str) -> bool:
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     payload = {"chatRoomId": chatroom_id, "message": message, "locale": "en"}
-    async with session.post(SEND_MESSAGE_URL, json=payload, headers=headers) as resp:
+    async with session.post(meeff.SEND_MESSAGE_URL, json=payload, headers=headers) as resp:
         if resp.status != 200:
             logger.error("Failed to send message to chatroom %s: %s", chatroom_id, resp.status)
             return False

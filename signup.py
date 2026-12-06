@@ -2,12 +2,12 @@
 signup.py — Account sign-up and sign-in flows.
 """
 
-import json
 import logging
 
 import aiohttp
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
+import meeff
 import ui
 from db import set_token, set_info_card, set_user_filters, get_user_filters, set_device_info
 from device_info import random_device_info
@@ -88,17 +88,12 @@ DEFAULT_FILTER = {
 }
 
 async def check_email_exists(email):
-    url = "https://api.meeff.com/user/checkEmail/v1"
+    url = meeff.CHECK_EMAIL_URL
     payload = {
         "email": email,
         "locale": "en"
     }
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'Content-Type': "application/json",
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers()
     async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             status = resp.status
@@ -371,55 +366,33 @@ async def signup_message_handler(message: Message):
     return False
 
 async def meeff_upload_image(img_bytes):
-    url = "https://api.meeff.com/api/upload/v1"
-    payload = {
-        "category": "profile",
-        "count": 1,
-        "locale": "en"
-    }
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'Content-Type': "application/json; charset=utf-8"
-    }
+    """Upload a profile photo. Returns the public photo URL, or None on failure.
+
+    Two steps, like the app: ask Meeff for a presigned S3 POST, then upload the file to S3.
+    """
+    payload = {"category": "profile", "count": 1, "locale": "en"}
     try:
         async with shared_session() as session:
-            async with session.post(url, data=json.dumps(payload), headers=headers) as resp:
-                resp_json = await resp.json()
-                upload_info = resp_json.get("data", {}).get("uploadImageInfoList", [{}])[0]
-                data = resp_json.get("data", {})
-                if not upload_info or not data:
-                    logger.error("Meeff upload: missing upload_info or data.")
-                    return None
-                upload_url = data.get("Host")
-                fields = {
-                    "key": upload_info.get("key"),
-                    "acl": data.get("acl"),
-                    "Content-Type": data.get("Content-Type"),
-                    "x-amz-meta-uuid": data.get("x-amz-meta-uuid"),
-                    "X-Amz-Algorithm": upload_info.get("X-Amz-Algorithm") or data.get("X-Amz-Algorithm"),
-                    "X-Amz-Credential": upload_info.get("X-Amz-Credential") or data.get("X-Amz-Credential"),
-                    "X-Amz-Date": upload_info.get("X-Amz-Date") or data.get("X-Amz-Date"),
-                    "Policy": upload_info.get("Policy") or data.get("Policy"),
-                    "X-Amz-Signature": upload_info.get("X-Amz-Signature") or data.get("X-Amz-Signature"),
-                }
-                for k, v in fields.items():
-                    if v is None:
-                        logger.error("Meeff S3 upload missing field: %s", k)
-                        return None
-                form = aiohttp.FormData()
-                for k, v in fields.items():
-                    form.add_field(k, v)
-                form.add_field('file', img_bytes, filename='photo.jpg', content_type='image/jpeg')
-                async with session.post(upload_url, data=form) as s3resp:
-                    if s3resp.status in (200, 204):
-                        return upload_info.get("uploadImagePath")
-                    else:
-                        logger.error("S3 upload failed: %s %s", s3resp.status, await s3resp.text())
-        return None
+            async with session.post(meeff.UPLOAD_URL, json=payload, headers=meeff.headers()) as resp:
+                body = await resp.json(content_type=None)
+            upload = ((body.get("data") or {}).get("uploads") or [{}])[0]
+            post = upload.get("post") or {}
+            s3_url, fields, file_url = post.get("URL"), post.get("Values"), upload.get("fileUrl")
+            if not (s3_url and fields and file_url):
+                logger.error("Meeff upload: unexpected response: %s", str(body)[:300])
+                return None
+            form = aiohttp.FormData()
+            for key, value in fields.items():
+                form.add_field(key, str(value))
+            # S3 requires the file to be the last field of the form.
+            form.add_field("file", img_bytes, filename="photo.jpg", content_type="image/jpeg")
+            async with session.post(s3_url, data=form) as s3resp:
+                if s3resp.status in (200, 201, 204):
+                    return file_url
+                logger.error("S3 upload failed: %s %s", s3resp.status, await s3resp.text())
     except Exception as ex:
         logger.error("Photo upload failed: %s", ex)
-        return None
+    return None
 
 async def try_signup(state):
     device_info = state.get("device_info", {})
@@ -427,7 +400,7 @@ async def try_signup(state):
         photos_str = "|".join(state["photos"])
     else:
         photos_str = DEFAULT_PHOTOS
-    url = "https://api.meeff.com/user/register/email/v4"
+    url = meeff.REGISTER_URL
     payload = {
         "providerId": state["email"],
         "providerToken": state["password"],
@@ -448,11 +421,7 @@ async def try_signup(state):
         "interest": "IS000001,IS000002,IS000010,IE000009,IE000011,IF000001,IF000012,IF000003,IH000004,IV000001",
         "locale": "en"
     }
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers()
     async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             result = await resp.json(content_type=None)
@@ -467,7 +436,7 @@ async def try_signup(state):
 
 async def accept_tos(meeff_user_id: str):
     """POST TOS acceptance after account registration — required by Meeff."""
-    url = f"https://api.meeff.com/tos/info/v1/{meeff_user_id}"
+    url = meeff.tos_url(meeff_user_id)
     payload = {
         "TOS": True,
         "PRIVACY": True,
@@ -477,11 +446,7 @@ async def accept_tos(meeff_user_id: str):
         "AGE": True,
         "locale": "en"
     }
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers()
     try:
         async with shared_session() as session:
             async with session.post(url, json=payload, headers=headers) as resp:
@@ -493,7 +458,7 @@ async def accept_tos(meeff_user_id: str):
 async def try_signin(email, password, device_info=None, access_token=None):
     if not device_info:
         device_info = random_device_info()
-    url = "https://api.meeff.com/user/login/v4"
+    url = meeff.LOGIN_URL
     payload = {
         "provider": "email",
         "providerId": email,
@@ -501,15 +466,8 @@ async def try_signin(email, password, device_info=None, access_token=None):
         **device_info,
         "locale": "en"
     }
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers(access_token)
 
-
-    if access_token:
-        headers['meeff-access-token'] = access_token
     async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             result = await resp.json(content_type=None)
@@ -522,14 +480,9 @@ async def try_signin(email, password, device_info=None, access_token=None):
 
 async def verify_pending_device(access_token, pending_device_id):
     """Verify a pending device when SecuredPendingDevice error occurs."""
-    url = f"https://api.meeff.com/user/pendingdevice/{pending_device_id}/verify/v1"
+    url = meeff.pending_device_url(pending_device_id)
     payload = {"locale": "en"}
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'meeff-access-token': access_token,
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers(access_token)
     try:
         async with shared_session() as session:
             async with session.post(url, json=payload, headers=headers) as resp:
@@ -539,14 +492,9 @@ async def verify_pending_device(access_token, pending_device_id):
         return {"errorCode": "unknown", "errorMessage": "Verification request failed."}
 
 async def resend_verification_email(access_token):
-    url = "https://api.meeff.com/user/resendEmailVerification/v1"
+    url = meeff.RESEND_VERIFICATION_URL
     payload = {"locale": "en"}
-    headers = {
-        'User-Agent': "okhttp/5.3.2",
-        'Accept-Encoding': "gzip",
-        'meeff-access-token': access_token,
-        'content-type': "application/json; charset=utf-8"
-    }
+    headers = meeff.headers(access_token)
     async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
             try:

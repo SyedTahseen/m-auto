@@ -26,6 +26,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dateutil import parser as dateutil_parser
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,10 +95,11 @@ STOPPED = "Stopped."
 WELCOME = "Welcome! Choose an action below."
 TAP_STOP = "Processing… tap Stop to interrupt."
 
-NO_EXPLORE_URL = (
-    "⚠️ <b>No Explore URL saved.</b>\n\n"
-    "Please send your Explore URL in chat to continue.\n"
-    "It should start with: <code>https://api.meeff.com/user/explore/</code>"
+NO_LOCATION = (
+    "⚠️ <b>No location set.</b>\n\n"
+    "Send <code>/location &lt;lat&gt; &lt;lng&gt;</code> to continue, "
+    "for example <code>/location 41.0095 -73.8628</code>.\n"
+    "Or paste your Explore URL in chat if it contains your location."
 )
 
 QUOTA_REACHED = "⏳ Daily request quota reached. Please wait until tomorrow."

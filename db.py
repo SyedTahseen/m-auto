@@ -7,7 +7,7 @@ profile         (user_id, token, name, active, email, filters_json, info_card, d
 current_account (user_id, token)
 blocklists      (user_id, active)            -- per-user on/off flag
 blocklist_entries (user_id, target_id, kind) -- one row per blocked ID, kind = permanent|temporary
-settings        (user_id, explore_url)
+settings        (user_id, explore_url, location)
 country_filters (user_id, enabled, mode, codes_json)
 
 The legacy permanent_json / temporary_json columns on `blocklists` are kept only so older
@@ -28,6 +28,8 @@ import sqlite3
 import aiosqlite
 from dotenv import load_dotenv
 
+import meeff
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
@@ -43,12 +45,14 @@ _conn: aiosqlite.Connection | None = None
 _blocklist_active_cache: dict[str, bool] = {}
 _country_filter_cache: dict[str, dict] = {}
 _explore_url_cache: dict[str, str | None] = {}
+_location_cache: dict[str, str | None] = {}
 
 
 def _clear_caches() -> None:
     _blocklist_active_cache.clear()
     _country_filter_cache.clear()
     _explore_url_cache.clear()
+    _location_cache.clear()
 
 
 async def _ensure_schema() -> None:
@@ -97,7 +101,8 @@ async def _ensure_schema() -> None:
 
         CREATE TABLE IF NOT EXISTS settings (
             user_id     TEXT PRIMARY KEY,
-            explore_url TEXT
+            explore_url TEXT,
+            location    TEXT
         );
 
         CREATE TABLE IF NOT EXISTS country_filters (
@@ -109,8 +114,18 @@ async def _ensure_schema() -> None:
     """)
     await _conn.commit()
     await _migrate_add_created_at()
+    await _migrate_add_location()
     await _ensure_created_at_trigger()
     await _migrate_blocklist_blobs()
+
+
+async def _migrate_add_location() -> None:
+    """Add settings.location ("lat,lng" set with /location) to databases created before it existed."""
+    cur = await _conn.execute("PRAGMA table_info(settings)")
+    if "location" not in [r["name"] for r in await cur.fetchall()]:
+        logger.info("Migrating settings table: adding location column")
+        await _conn.execute("ALTER TABLE settings ADD COLUMN location TEXT")
+        await _conn.commit()
 
 
 async def _migrate_blocklist_blobs() -> None:
@@ -453,6 +468,46 @@ async def get_explore_url(user_id) -> str | None:
     url = row["explore_url"] if row else None
     _explore_url_cache[uid] = url
     return url
+
+
+async def set_explore_location(user_id, lat: float, lng: float) -> None:
+    value = f"{lat},{lng}"
+    async with _lock:
+        conn = _get_conn()
+        await conn.execute(
+            "INSERT INTO settings (user_id, location) VALUES (?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET location=excluded.location",
+            (str(user_id), value),
+        )
+        await conn.commit()
+    _location_cache[str(user_id)] = value
+
+
+async def _get_saved_location(uid: str) -> str | None:
+    if uid in _location_cache:
+        return _location_cache[uid]
+    conn = _get_conn()
+    cur = await conn.execute("SELECT location FROM settings WHERE user_id=?", (uid,))
+    row = await cur.fetchone()
+    value = row["location"] if row else None
+    _location_cache[uid] = value
+    return value
+
+
+async def get_explore_location(user_id) -> "meeff.Location | None":
+    """Where to explore from: (lat, lng, is_custom), or None if no location is known.
+
+    A location set with /location wins (it is a custom location); otherwise the lat/lng
+    found in the Explore URL the user pasted is used.
+    """
+    uid = str(user_id)
+    saved = await _get_saved_location(uid)
+    if saved:
+        lat, lng = (float(x) for x in saved.split(","))
+        return lat, lng, True
+    url = await get_explore_url(uid)
+    found = meeff.location_from_url(url) if url else None
+    return (*found, False) if found else None
 
 
 async def get_country_filter(user_id) -> dict:

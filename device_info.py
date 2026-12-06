@@ -1,5 +1,7 @@
 import random
 
+from meeff import APP_VERSION
+
 ANDROID_DEVICES = [
     {
         "brand": "ONEPLUS",
@@ -45,7 +47,6 @@ ANDROID_DEVICES = [
 
 REGIONS = ["US", "KR", "RU", "BR", "IN", "GB", "DE"]
 GMT_OFFSETS = ["-0700", "+0900", "+0300", "+0530", "+0000", "+0800", "+0500"]
-APP_VERSION = "7.0.7"
 
 
 def random_hex(length=16):

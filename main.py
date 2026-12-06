@@ -15,9 +15,10 @@ from db import (
     backup_db, close_db, delete_token, get_all_tokens, get_current_account,
     get_device_info, get_info_card, get_tokens, init_db, replace_token,
     restore_db, set_account_active, set_current_account, set_device_info,
-    set_explore_url, set_token,
+    get_explore_location, set_explore_location, set_explore_url, set_token,
     transfer_user_data, update_token_metadata,
 )
+import meeff
 import ui
 from net import close_session, shared_session
 from lounge import lounge_command_handler, handle_lounge_callback, send_lounge
@@ -229,15 +230,13 @@ async def invoke_command(message: types.Message) -> None:
         await message.reply(ui.NO_ACCOUNTS)
         return
 
-    url = "https://api.meeff.com/facetalk/vibemeet/history/count/v1"
-    headers_base = {"User-Agent": "okhttp/5.0.0-alpha.14", "Accept-Encoding": "gzip"}
     disabled: list[dict] = []
 
     async with shared_session() as session:
         for token_obj in tokens:
-            headers = {**headers_base, "meeff-access-token": token_obj["token"]}
+            headers = meeff.headers(token_obj["token"], json_body=False)
             try:
-                async with session.get(url, params={"locale": "en"}, headers=headers) as resp:
+                async with session.get(meeff.VIBEMEET_COUNT_URL, params={"locale": "en"}, headers=headers) as resp:
                     result = await resp.json(content_type=None)
                     if result.get("errorCode") == "AuthRequired":
                         disabled.append(token_obj)
@@ -272,12 +271,9 @@ async def add_person_command(message: types.Message) -> None:
     if not token:
         await message.reply(ui.NO_ACTIVE_ACCOUNT)
         return
-    url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={person_id}&isOkay=1"
-    headers = {"meeff-access-token": token, "Connection": "keep-alive"}
     try:
         async with shared_session() as session:
-            async with session.get(url, headers=headers) as resp:
-                data = await resp.json(content_type=None)
+            _, data = await meeff.like(session, meeff.headers(token), person_id)
         if data.get("errorCode") == "LikeExceeded":
             await message.reply("Daily like limit reached.")
         elif data.get("errorCode"):
@@ -287,6 +283,32 @@ async def add_person_command(message: types.Message) -> None:
     except Exception as e:
         logger.error("Error adding person: %s", e)
         await message.reply("Add failed: unexpected error.")
+
+
+@router.message(Command("location"))
+async def location_command(message: types.Message) -> None:
+    """/location <lat> <lng> — where Explore searches from (shown when called without arguments)."""
+    user_id = message.chat.id
+    if not has_valid_access(user_id):
+        await message.reply(ui.NOT_AUTHORIZED)
+        return
+    args = message.text.replace(",", " ").split()[1:]
+    if not args:
+        current = await get_explore_location(user_id)
+        if current:
+            await message.reply(f"Location: {current[0]}, {current[1]}.\n" + ui.usage("location", "lat", "lng"))
+        else:
+            await message.reply("No location set.\n" + ui.usage("location", "lat", "lng"))
+        return
+    try:
+        lat, lng = float(args[0]), float(args[1])
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            raise ValueError
+    except (ValueError, IndexError):
+        await message.reply("Invalid location.\n" + ui.usage("location", "lat", "lng"))
+        return
+    await set_explore_location(user_id, lat, lng)
+    await message.reply(f"Location saved: {lat}, {lng}.")
 
 
 @router.message(Command("block"))
@@ -368,19 +390,11 @@ async def assign_command(message: types.Message) -> None:
             account_name = token_info.get("name", f"Account {idx + 1}")
             await status.edit_text(f"[{idx+1}/{len(tokens)}] Processing: {account_name}")
 
-            headers = {
-                "User-Agent": "okhttp/5.3.2",
-                "Accept-Encoding": "gzip",
-                "meeff-access-token": old_token,
-                "content-type": "application/json; charset=utf-8",
-            }
-
-
             try:
                 async with session.post(
-                    "https://api.meeff.com/api/init/v2",
-                    json={"platform": "android", "version": "7.0.5", "locale": "en"},
-                    headers=headers,
+                    meeff.INIT_URL,
+                    json={"platform": "android", "version": meeff.APP_VERSION, "locale": "en"},
+                    headers=meeff.headers(),
                 ) as resp:
                     await resp.text()
             except Exception as e:
@@ -389,13 +403,13 @@ async def assign_command(message: types.Message) -> None:
 
             stored_device = await get_device_info(user_id, old_token)
             device = stored_device or random_device_info()
-            device_payload = {**device, "appVersion": "7.0.5", "locale": "en"}
+            device_payload = {**device, "appVersion": meeff.APP_VERSION, "locale": "en"}
 
             j: dict = {}
             try:
                 async with session.post(
-                    "https://api.meeff.com/user/login/v4",
-                    json=device_payload, headers=headers,
+                    meeff.LOGIN_URL,
+                    json=device_payload, headers=meeff.headers(old_token),
                 ) as resp:
                     j = await resp.json(content_type=None)
             except Exception as e:
@@ -478,9 +492,16 @@ async def handle_main_message(message: types.Message) -> None:
     text = message.text.strip()
 
 
-    if text.startswith("https://api.meeff.com/user/explore/"):
+    if text.startswith(meeff.EXPLORE_URL_PREFIX):
         await set_explore_url(user_id, text)
-        await message.reply("Explore URL saved.")
+        found = meeff.location_from_url(text)
+        if found:
+            await message.reply(f"Explore URL saved. Location: {found[0]}, {found[1]}.")
+        else:
+            await message.reply(
+                "Explore URL saved, but it has no location in it.\n"
+                "Set one with /location <lat> <lng>."
+            )
         return
 
 
@@ -491,16 +512,11 @@ async def handle_main_message(message: types.Message) -> None:
         return
 
 
-    headers = {
-        "User-Agent": "okhttp/5.0.0-alpha.14",
-        "Accept-Encoding": "gzip",
-        "meeff-access-token": token,
-    }
     try:
         async with shared_session() as session:
             async with session.get(
-                "https://api.meeff.com/facetalk/vibemeet/history/count/v1",
-                params={"locale": "en"}, headers=headers,
+                meeff.VIBEMEET_COUNT_URL,
+                params={"locale": "en"}, headers=meeff.headers(token, json_body=False),
             ) as resp:
                 result = await resp.json(content_type=None)
         if result.get("errorCode") == "AuthRequired":
@@ -688,6 +704,7 @@ async def set_bot_commands() -> None:
         BotCommand(command="lounge",    description="Message everyone in the lounge"),
         BotCommand(command="chatroom",  description="Message everyone in your chatrooms"),
         BotCommand(command="skip",      description="Unsubscribe from all chatrooms"),
+        BotCommand(command="location",  description="Set the location Explore searches from"),
         BotCommand(command="add",       description="Add a person by ID"),
         BotCommand(command="block",     description="Permanently block a user by ID"),
         BotCommand(command="countries", description="Manage the country filter"),

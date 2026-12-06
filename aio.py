@@ -16,8 +16,9 @@ import logging
 import aiohttp
 from aiogram import types
 
+import meeff
 import ui
-from db import get_tokens, get_explore_url
+from db import get_tokens, get_explore_location
 from blocklist import should_skip_blocked
 from lounge import send_lounge
 from chatroom import send_message_to_everyone
@@ -75,7 +76,6 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
             text=text, reply_markup=_aio_processing_markup, parse_mode="HTML",
         )
 
-    headers_base = {"Connection": "keep-alive"}
     async with aiohttp.ClientSession() as session:
         for idx, token_info in enumerate(tokens):
             token = token_info["token"]
@@ -84,48 +84,44 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
             account_lines.append(_account_line(idx, name, "0 added"))
             await _refresh_status(ui.status_header("RUNNING"))
 
+            last_swiped: list[str] = []
             while True:
                 await asyncio.sleep(0)
 
-                headers = {**headers_base, "meeff-access-token": token}
+                headers = meeff.headers(token)
                 users = []
                 try:
-                    explore_url = await get_explore_url(user_id)
-                    if not explore_url:
+                    location = await get_explore_location(user_id)
+                    if not location:
                         await ui.safe_edit(
                             bot,
                             chat_id=user_id,
                             message_id=status_message_id,
-                            text=ui.NO_EXPLORE_URL,
+                            text=ui.NO_LOCATION,
                             parse_mode="HTML",
                         )
                         return
-                    async with session.get(explore_url, headers=headers) as resp:
-                        if resp.status == 429:
-                            account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(⏳ Quota Reached)</b>")
-                            await _refresh_status(ui.status_header("RUNNING"))
-                            break
-                        body = await resp.json(content_type=None)
-                        error_code = body.get("errorCode")
-                        if error_code == "RequestExceeded":
-                            account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(⏳ Quota Reached)</b>")
-                            await _refresh_status(ui.status_header("RUNNING"))
-                            break
-                        if error_code == "AuthRequired":
-                            account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(🔒 Logged Out)</b>")
-                            await _refresh_status(ui.status_header("RUNNING"))
-                            break
-                        users = body.get("users", [])
-                        if not users and not body.get("hasMore", True):
-                            account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(✅ No More Users)</b>")
-                            await _refresh_status(ui.status_header("RUNNING"))
-                            break
+                    result = await meeff.explore(session, token, location, last_swiped)
+                    if result.status == 429 or result.error_code == "RequestExceeded":
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(⏳ Quota Reached)</b>")
+                        await _refresh_status(ui.status_header("RUNNING"))
+                        break
+                    if result.error_code == "AuthRequired":
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(🔒 Logged Out)</b>")
+                        await _refresh_status(ui.status_header("RUNNING"))
+                        break
+                    users = result.users
+                    if result.status == 200 and not users:
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(✅ No More Users)</b>")
+                        await _refresh_status(ui.status_header("RUNNING"))
+                        break
                 except Exception as e:
                     logger.warning("AIO fetch_users error: %s", e)
                     break
 
                 if not users:
                     break
+                last_swiped = [u["_id"] for u in users]
 
                 limit_hit = False
                 for user in users:
@@ -134,10 +130,8 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
                         continue
                     if not await should_include_user(user_id, user):
                         continue
-                    url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={user['_id']}&isOkay=1"
                     try:
-                        async with session.get(url, headers=headers) as resp:
-                            data = await resp.json(content_type=None)
+                        _, data = await meeff.like(session, headers, user["_id"])
                     except Exception:
                         continue
                     if data.get("errorCode") == "LikeExceeded":

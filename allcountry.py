@@ -13,9 +13,9 @@ from datetime import datetime
 import aiohttp
 
 import ui
-from net import API_HEADERS
+import meeff
 from blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
-from db import get_explore_url
+from db import get_explore_location
 from requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,6 @@ def _format_result(account_name: str, total_added: int, countries_processed: int
 
 async def _update_country_filter(session: aiohttp.ClientSession,
                                  headers: dict, country_code: str) -> None:
-    url = "https://api.meeff.com/user/updateFilter/v1"
     data = {
         "filterGenderType": 5,
         "filterBirthYearFrom": 1981,
@@ -85,23 +84,24 @@ async def _update_country_filter(session: aiohttp.ClientSession,
         "locale": "en",
     }
     try:
-        async with session.post(url, json=data, headers=headers) as resp:
+        async with session.post(meeff.FILTER_URL, json=data, headers=headers) as resp:
             if resp.status != 200:
                 logger.error("Failed to update country filter to %s: %s", country_code, resp.status)
     except Exception as e:
         logger.error("Error updating country filter for %s: %s", country_code, e)
 
 
-async def _fetch_users(session: aiohttp.ClientSession, headers: dict,
-                       user_id) -> list | None:
-    """Return list of users, or None if no explore URL is configured."""
-    url = await get_explore_url(user_id)
-    if not url:
+async def _fetch_users(session: aiohttp.ClientSession, token: str, user_id,
+                       last_swiped=()) -> list | None:
+    """Return list of users, or None if no location is configured."""
+    location = await get_explore_location(user_id)
+    if not location:
         return None
     try:
-        async with session.get(url, headers=headers) as resp:
-            if resp.status == 200:
-                return (await resp.json(content_type=None)).get("users", [])
+        result = await meeff.explore(session, token, location, last_swiped)
+        if result.status == 200:
+            return result.users
+        logger.error("Error fetching users: HTTP %s %s", result.status, result.error_code)
     except Exception as e:
         logger.error("Error fetching users: %s", e)
     return []
@@ -109,10 +109,9 @@ async def _fetch_users(session: aiohttp.ClientSession, headers: dict,
 
 async def _like_user(session: aiohttp.ClientSession, headers: dict, target_id: str) -> bool:
     """Like a user. Returns False if the rate limit was hit (HTTP 429)."""
-    url = f"https://api.meeff.com/user/undoableAnswer/v5/?userId={target_id}&isOkay=1"
     try:
-        async with session.get(url, headers=headers) as resp:
-            return resp.status != 429
+        status, _ = await meeff.like(session, headers, target_id)
+        return status != 429
     except Exception as e:
         logger.error("Error liking user %s: %s", target_id, e)
         return True  # don't abort the loop on network errors
@@ -129,26 +128,28 @@ async def run_all_countries_token(user_id, state: dict, bot,
         await ui.safe_edit(bot, user_id, state["status_message_id"], ui.NO_ACTIVE_ACCOUNT)
         return 0, 0, False
 
-    headers = {**API_HEADERS, "meeff-access-token": token}
+    headers = meeff.headers(token)
     requests_sent = 0
     countries_processed = 0
     like_limit_exceeded = False
     cards = CardBuffer(bot, user_id)
     last_edit = 0.0
 
+    last_swiped: list[str] = []
     async with aiohttp.ClientSession() as session:
         for country_code in COUNTRIES:
             if not state.get("running"):
                 break
 
             await _update_country_filter(session, headers, country_code)
-            users = await _fetch_users(session, headers, user_id)
+            users = await _fetch_users(session, token, user_id, last_swiped)
+            last_swiped = [u["_id"] for u in users or []]
 
             if users is None:
-                # No explore URL configured
+                # No location configured
                 await ui.safe_edit(
                     bot, user_id, state["status_message_id"],
-                    ui.NO_EXPLORE_URL,
+                    ui.NO_LOCATION,
                 )
                 state["running"] = False
                 await cards.flush(force=True)
