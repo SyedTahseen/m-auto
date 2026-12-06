@@ -36,7 +36,7 @@ def _account_line(idx: int, name: str, status: str) -> str:
 
 
 def _overview(total_accounts: int, lines: list[str], suffix: str = "", head: str = "") -> str:
-    parts = ([head] if head else []) + [f"<b>Total Accounts:</b> {total_accounts}", "\n\n".join(lines)]
+    parts = ([head] if head else []) + [f"<b>Total accounts:</b> {total_accounts}", "\n\n".join(lines)]
     if suffix:
         parts.append(suffix)
     return "\n\n".join(parts)
@@ -51,8 +51,8 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
         await ui.safe_edit(
             bot,
             chat_id=user_id, message_id=status_message_id,
-            text=f"⚠️ <b>No accounts found.</b>\n\n{ui.NO_ACCOUNTS}",
-            reply_markup=aio_markup, parse_mode="HTML",
+            text=ui.warning("No accounts found", "Add an account first."),
+            reply_markup=aio_markup,
         )
         return
 
@@ -61,16 +61,16 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
         await ui.safe_edit(
             bot,
             chat_id=user_id, message_id=status_message_id,
-            text=text, reply_markup=_aio_processing_markup, parse_mode="HTML",
+            text=text, reply_markup=_aio_processing_markup,
         )
 
     async with net.new_session() as session:
         for idx, token_info in enumerate(tokens):
             token = token_info["token"]
-            name = token_info.get("name", f"Account {idx + 1}")
+            name = token_info.get("name", ui.default_account_name(idx))
             acc_added = 0
             account_lines.append(_account_line(idx, name, "0 added"))
-            await _refresh_status(ui.status_header("RUNNING"))
+            await _refresh_status(ui.status_header("running"))
 
             last_swiped: list[str] = []
             while True:
@@ -86,22 +86,21 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
                             chat_id=user_id,
                             message_id=status_message_id,
                             text=ui.NO_LOCATION,
-                            parse_mode="HTML",
                         )
                         return
                     result = await meeff.explore(session, token, location, last_swiped)
                     if result.status == 429 or result.error_code == "RequestExceeded":
-                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(⏳ Quota Reached)</b>")
-                        await _refresh_status(ui.status_header("RUNNING"))
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added{ui.tag(ui.TAG_QUOTA)}")
+                        await _refresh_status(ui.status_header("running"))
                         break
                     if result.error_code == "AuthRequired":
-                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(🔒 Logged Out)</b>")
-                        await _refresh_status(ui.status_header("RUNNING"))
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added{ui.tag(ui.TAG_LOGGED_OUT)}")
+                        await _refresh_status(ui.status_header("running"))
                         break
                     users = result.users
                     if result.status == 200 and not users:
-                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added <b>(✅ No More Users)</b>")
-                        await _refresh_status(ui.status_header("RUNNING"))
+                        account_lines[-1] = _account_line(idx, name, f"{acc_added} added{ui.tag(ui.TAG_NO_MORE)}")
+                        await _refresh_status(ui.status_header("running"))
                         break
                 except Exception as e:
                     logger.warning("AIO fetch_users error: %s", e)
@@ -124,14 +123,14 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
                         continue
                     if data.get("errorCode") == "LikeExceeded":
                         account_lines[-1] = _account_line(
-                            idx, name, f"{acc_added} added <b>(⏳ Quota Reached)</b>"
+                            idx, name, f"{acc_added} added{ui.tag(ui.TAG_QUOTA)}"
                         )
                         limit_hit = True
                         break
                     acc_added += 1
                     total_added += 1
                     account_lines[-1] = _account_line(idx, name, f"{acc_added} added")
-                    await _refresh_status(f"<b>Total Added:</b> {total_added}")
+                    await _refresh_status(f"<b>Total added:</b> {total_added}")
                     await asyncio.sleep(2)
 
                 if limit_hit:
@@ -140,9 +139,9 @@ async def _run_aio_requests(user_id: int, bot, status_message_id: int) -> None:
     await ui.safe_edit(
         bot,
         chat_id=user_id, message_id=status_message_id,
-        text=_overview(len(tokens), account_lines, f"<b>Total Added:</b> {total_added}",
-                       head=ui.status_header("DONE")),
-        reply_markup=aio_markup, parse_mode="HTML",
+        text=_overview(len(tokens), account_lines, f"<b>Total added:</b> {total_added}",
+                       head=ui.status_header("done")),
+        reply_markup=aio_markup,
     )
 
 
@@ -154,23 +153,23 @@ async def _run_for_all(user_id: int, bot, status_message_id: int, action_fn) -> 
         text = _overview(len(tokens), lines, suffix)
         await ui.safe_edit(
             bot,
-            chat_id=user_id, message_id=status_message_id, text=text, parse_mode="HTML"
+            chat_id=user_id, message_id=status_message_id, text=text
         )
 
     for idx, token_info in enumerate(tokens):
         token = token_info["token"]
-        name = token_info.get("name", f"Account {idx + 1}")
-        lines.append(_account_line(idx, name, "sending…"))
+        name = token_info.get("name", ui.default_account_name(idx))
+        lines.append(_account_line(idx, name, "⏳ Sending"))
         await _refresh()
         await action_fn(token, "hi", bot=bot, chat_id=user_id)
-        lines[-1] = _account_line(idx, name, "done")
+        lines[-1] = _account_line(idx, name, "✅ Done")
         await _refresh()
 
     await ui.safe_edit(
         bot,
         chat_id=user_id, message_id=status_message_id,
-        text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
-        reply_markup=aio_markup, parse_mode="HTML",
+        text=_overview(len(tokens), lines, head=ui.status_header("done")),
+        reply_markup=aio_markup,
     )
 
 
@@ -182,23 +181,23 @@ async def _run_skip_all(user_id: int, bot, status_message_id: int) -> None:
         await ui.safe_edit(
             bot,
             chat_id=user_id, message_id=status_message_id,
-            text=_overview(len(tokens), lines), parse_mode="HTML",
+            text=_overview(len(tokens), lines),
         )
 
     for idx, token_info in enumerate(tokens):
         token = token_info["token"]
-        name = token_info.get("name", f"Account {idx + 1}")
-        lines.append(_account_line(idx, name, "unsubscribing…"))
+        name = token_info.get("name", ui.default_account_name(idx))
+        lines.append(_account_line(idx, name, "⏳ Unsubscribing"))
         await _refresh()
         await unsubscribe_everyone(token, bot=bot, chat_id=user_id)
-        lines[-1] = _account_line(idx, name, "done")
+        lines[-1] = _account_line(idx, name, "✅ Done")
         await _refresh()
 
     await ui.safe_edit(
         bot,
         chat_id=user_id, message_id=status_message_id,
-        text=_overview(len(tokens), lines, head=ui.status_header("DONE")),
-        reply_markup=aio_markup, parse_mode="HTML",
+        text=_overview(len(tokens), lines, head=ui.status_header("done")),
+        reply_markup=aio_markup,
     )
 
 
@@ -209,7 +208,7 @@ async def aio_callback_handler(callback_query: types.CallbackQuery) -> None:
 
     if data == "aio_start_requests":
         await callback_query.message.edit_text(
-            ui.status_header("RUNNING"), reply_markup=_aio_processing_markup, parse_mode="HTML"
+            ui.status_header("running"), reply_markup=_aio_processing_markup
         )
         task = asyncio.create_task(
             _run_aio_requests(user_id, bot, callback_query.message.message_id)
@@ -222,40 +221,39 @@ async def aio_callback_handler(callback_query: types.CallbackQuery) -> None:
         if task and not task.done():
             task.cancel()
             await callback_query.message.edit_text(
-                f"{ui.status_header('STOPPED')}\n\n{_AIO_PANEL}",
-                reply_markup=aio_markup, parse_mode="HTML",
+                f"{ui.status_header('stopped')}\n\n{_AIO_PANEL}",
+                reply_markup=aio_markup,
             )
             await callback_query.answer("Requests stopped.")
         else:
             await callback_query.answer(ui.NOT_RUNNING)
 
     elif data == "aio_hi_lounge":
-        await callback_query.message.edit_text("Sending 'Hi' to lounge…")
+        await callback_query.message.edit_text(ui.working("Sending Hi to the lounge"))
         await callback_query.answer()
         await _run_for_all(user_id, bot, callback_query.message.message_id, send_lounge)
 
     elif data == "aio_hi_chatroom":
-        await callback_query.message.edit_text("Sending 'Hi' to chatrooms…")
+        await callback_query.message.edit_text(ui.working("Sending Hi to chatrooms"))
         await callback_query.answer()
         await _run_for_all(user_id, bot, callback_query.message.message_id, send_message_to_everyone)
 
     elif data == "aio_skip_confirm":
         await callback_query.message.edit_text(
-            "<b>Skip all chatrooms?</b>\n\nThis will unsubscribe all accounts from every chatroom.",
+            ui.warning("Skip all chatrooms?", "This unsubscribes every account from every chatroom."),
             reply_markup=ui.keyboard(
                 [ui.button(ui.BTN_CONFIRM, "aio_skip"), ui.button(ui.BTN_CANCEL, "aio_cancel")]
             ),
-            parse_mode="HTML",
         )
         await callback_query.answer()
 
     elif data == "aio_skip":
-        await callback_query.message.edit_text("Unsubscribing from all chatrooms…")
+        await callback_query.message.edit_text(ui.working("Unsubscribing from all chatrooms"))
         await callback_query.answer()
         await _run_skip_all(user_id, bot, callback_query.message.message_id)
 
     elif data == "aio_cancel":
         await callback_query.message.edit_text(
-            _AIO_PANEL, reply_markup=aio_markup, parse_mode="HTML"
+            _AIO_PANEL, reply_markup=aio_markup
         )
         await callback_query.answer(ui.CANCELLED)

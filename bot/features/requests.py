@@ -60,31 +60,6 @@ def get_speed_markup(current_speed: str | None = None) -> InlineKeyboardMarkup:
     return ui.keyboard(buttons)
 
 
-def format_user(user: dict) -> str:
-    last_active = ui.time_ago(user.get("recentAt"))
-    height = ui.esc(str(user.get("height", "N/A")))
-    if "|" in height:
-        h_val, h_unit = height.split("|", 1)
-        height = f"{h_val.strip()} {h_unit.strip()}"
-    photos = " ".join(
-        f"<a href='{ui.esc(url)}'>Photo</a>" for url in user.get("photoUrls", [])
-    )
-    return (
-        f"<b>Name:</b> {ui.esc(user.get('name', 'N/A'))}\n"
-        f"<b>ID:</b> <code>{ui.esc(user.get('_id', 'N/A'))}</code>\n"
-        f"<b>Nationality:</b> {ui.esc(user.get('nationalityCode', 'N/A'))}\n"
-        f"<b>Height:</b> {height}\n"
-        f"<b>Description:</b> {ui.esc(user.get('description', 'N/A'))}\n"
-        f"<b>Birth Year:</b> {ui.esc(str(user.get('birthYear', 'N/A')))}\n"
-        f"<b>Platform:</b> {ui.esc(user.get('platform', 'N/A'))}\n"
-        f"<b>Profile Score:</b> {ui.esc(str(user.get('profileScore', 'N/A')))}\n"
-        f"<b>Distance:</b> {ui.esc(str(user.get('distance', 'N/A')))} km\n"
-        f"<b>Language Codes:</b> {ui.esc(', '.join(user.get('languageCodes', [])))}\n"
-        f"<b>Last Active:</b> {last_active}\n"
-        f"Photos: {photos}"
-    )
-
-
 def format_duration(start: datetime, end: datetime) -> str:
     total = int((end - start).total_seconds())
     h, rem = divmod(total, 3600)
@@ -98,7 +73,7 @@ def format_duration(start: datetime, end: datetime) -> str:
 
 def format_progress_single(account_name: str, added: int, skipped: int) -> str:
     return (
-        f"{ui.status_header('RUNNING', account_name)}\n"
+        f"{ui.status_header('running', account_name)}\n"
         f"{ui.tree([('Sent', added), ('Skipped', skipped)])}\n\n"
         f"{ui.TAP_STOP}"
     )
@@ -109,11 +84,11 @@ def _format_result_single(account_name: str, added: int, skipped: int,
                            like_exceeded: bool = False,
                            no_more_users: bool = False,
                            stopped_by_user: bool = False) -> str:
-    header = ui.status_header("STOPPED" if stopped_by_user else "DONE", account_name)
+    header = ui.status_header("stopped" if stopped_by_user else "done", account_name)
     if like_exceeded:
-        extra = f"\n<b>{ui.QUOTA_REACHED}</b>"
+        extra = f"\n{ui.TAG_QUOTA}"
     elif no_more_users:
-        extra = f"\n<b>{ui.NO_MORE_USERS}</b>"
+        extra = f"\n{ui.TAG_NO_MORE}"
     else:
         extra = ""
     return (
@@ -125,16 +100,16 @@ def _format_result_single(account_name: str, added: int, skipped: int,
 def _account_result_line(i: int, name: str, acc: dict) -> str:
     s = f"{i + 1}. {ui.esc(name)}: {acc['added']} sent, {acc['skipped']} skipped"
     if acc.get("exceeded"):
-        s += " <b>(⏳ Quota Reached)</b>"
+        s += ui.tag(ui.TAG_QUOTA)
     elif acc.get("no_more"):
-        s += " <b>(✅ No More Users)</b>"
+        s += ui.tag(ui.TAG_NO_MORE)
     elif acc.get("auth_error"):
-        s += " <b>(🔒 Logged Out)</b>"
+        s += ui.tag(ui.TAG_LOGGED_OUT)
     return s
 
 
 def format_progress(accounts: list[dict], names: list[str]) -> str:
-    lines = [ui.status_header("RUNNING", "All Accounts")]
+    lines = [ui.status_header("running", "All accounts")]
     lines.extend(_account_result_line(i, names[i], acc) for i, acc in enumerate(accounts))
     lines.append(f"\n{ui.TAP_STOP}")
     return "\n".join(lines)
@@ -143,9 +118,9 @@ def format_progress(accounts: list[dict], names: list[str]) -> str:
 def _format_result(accounts: list[dict], names: list[str],
                    start: datetime, end: datetime,
                    stopped_by_user: bool = False) -> str:
-    lines = [ui.status_header("STOPPED" if stopped_by_user else "DONE", "All Accounts")]
+    lines = [ui.status_header("stopped" if stopped_by_user else "done", "All accounts")]
     lines.extend(_account_result_line(i, names[i], acc) for i, acc in enumerate(accounts))
-    lines.append(f"Time: {format_duration(start, end)}")
+    lines.append(ui.kv("Time", format_duration(start, end)))
     return "\n".join(lines)
 
 
@@ -188,7 +163,7 @@ class CardBuffer:
     async def _send_one(self) -> None:
         chunk = self._take_chunk()
         try:
-            await self._bot.send_message(self._chat_id, chunk, parse_mode="HTML")
+            await self._bot.send_message(self._chat_id, chunk)
             self._last_sent = time.monotonic()
         except TelegramRetryAfter as e:
             self._blocked_until = time.monotonic() + e.retry_after
@@ -212,7 +187,7 @@ class CardBuffer:
         async with self._lock:
             if self._dropped:
                 self._pending.append(
-                    f"ℹ️ {self._dropped} more profile(s) not shown (Telegram rate limit)."
+                    ui.info(f"{self._dropped} more profile(s) not shown", "Telegram rate limit reached.")
                 )
                 self._dropped = 0
             while self._pending:
@@ -365,7 +340,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                     sent_since_filter = 0
                     await _push_filters(session, user_id, token)
 
-                cards.add(format_user(user))
+                cards.add(ui.profile_card(user))
                 await cards.flush()
 
                 await _update()
@@ -393,7 +368,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                                  status_message_id: int, state: dict, speed: float) -> None:
     start_time = datetime.now()
     accounts = [{"added": 0, "skipped": 0, "exceeded": False, "no_more": False, "auth_error": False, "running": True} for _ in tokens]
-    names = [tok.get("name", f"Account {i+1}") for i, tok in enumerate(tokens)]
+    names = [tok.get("name", ui.default_account_name(i)) for i, tok in enumerate(tokens)]
     state["per_account"] = accounts
     state["account_names"] = names
     last_text: str | None = None
@@ -475,7 +450,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                         sent_since_filter = 0
                         await _push_filters(session, user_id, token)
 
-                    cards.add(format_user(user))
+                    cards.add(ui.profile_card(user))
                     await cards.flush()
 
                     await _update()
@@ -505,11 +480,11 @@ async def _start_current_run(user_id, state: dict, bot, current_token: str,
     state.update({"running": True, "finalized": False, "mode": "current", "skipped_count": 0})
     if hasattr(reply_target, "edit_text"):
         status_msg = await reply_target.edit_text(
-            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP, parse_mode="HTML"
+            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP
         )
     else:
         status_msg = await reply_target.answer(
-            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP, parse_mode="HTML"
+            format_progress_single(account_name, 0, 0), reply_markup=STOP_MARKUP
         )
     state["status_message_id"] = status_msg.message_id
     try:
@@ -532,15 +507,15 @@ async def _start_current_run(user_id, state: dict, bot, current_token: str,
 async def _start_all_run(user_id, state: dict, bot, tokens: list[dict],
                           speed: float, reply_target) -> None:
     state.update({"running": True, "finalized": False, "mode": "all"})
-    init_names = [tok.get("name", f"Account {i+1}") for i, tok in enumerate(tokens)]
+    init_names = [tok.get("name", ui.default_account_name(i)) for i, tok in enumerate(tokens)]
     init_accounts = [{"added": 0, "skipped": 0, "exceeded": False, "no_more": False, "auth_error": False} for _ in tokens]
     if hasattr(reply_target, "edit_text"):
         status_msg = await reply_target.edit_text(
-            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP, parse_mode="HTML"
+            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP
         )
     else:
         status_msg = await reply_target.answer(
-            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP, parse_mode="HTML"
+            format_progress(init_accounts, init_names), reply_markup=STOP_MARKUP
         )
     try:
         await bot.pin_chat_message(chat_id=user_id, message_id=status_msg.message_id)
@@ -570,10 +545,10 @@ async def handle_custom_speed_message(message, state: dict, bot, get_tokens, get
     try:
         speed = float(message.text.strip())
         if not (0.01 <= speed <= 30):
-            await message.reply("Please enter a value between 0.01 and 30 seconds. Send /cancel to abort.")
+            await message.reply(ui.warning("Invalid speed", f"Enter a value between 0.01 and 30 seconds.\n{ui.hint('Send /cancel to abort.')}"))
             return
     except (ValueError, TypeError):
-        await message.reply("Invalid speed. Send a number like 1.5. Send /cancel to abort.")
+        await message.reply(ui.warning("Invalid speed", f"Send a number, for example <code>1.5</code>.\n{ui.hint('Send /cancel to abort.')}"))
         return
 
     state.pop("awaiting_custom_speed", None)
@@ -592,7 +567,7 @@ async def handle_custom_speed_message(message, state: dict, bot, get_tokens, get
         await _start_all_run(user_id, state, bot, tokens, speed, message)
 
     else:
-        await message.reply("Speed selection is not valid here.")
+        await message.reply(ui.warning(ui.STALE_SELECTION))
 
 
 async def handle_requests_callback(
@@ -602,11 +577,11 @@ async def handle_requests_callback(
     data = callback_query.data
 
     async def edit(text: str, markup=None) -> None:
-        await callback_query.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        await callback_query.message.edit_text(text, reply_markup=markup)
         await callback_query.answer()
 
     if data == "start":
-        await edit(ui.panel("Start Requests", "choose which accounts to run"), REQUESTS_CHOICE_MARKUP)
+        await edit(ui.scope_prompt("Start Requests"), REQUESTS_CHOICE_MARKUP)
         return True
 
     if data == "requests_all":
@@ -614,14 +589,8 @@ async def handle_requests_callback(
         if not tokens:
             await edit(ui.NO_ACCOUNTS, start_markup)
             return True
-        account_list = "\n".join(
-            f"{i+1}. {ui.esc(tok.get('name', f'Account {i+1}'))}"
-            for i, tok in enumerate(tokens)
-        )
         await edit(
-            f"<b>Run on All Accounts</b>\n\n"
-            f"Runs simultaneously on every account.\n\n<b>Accounts:</b>\n{account_list}\n\n"
-            "Press Confirm to proceed.",
+            ui.confirm_all_text("start requests", [tok.get("name", ui.default_account_name(i)) for i, tok in enumerate(tokens)]),
             REQUESTS_ALL_CONFIRM_MARKUP,
         )
         state["pending_requests_all"] = True
@@ -633,7 +602,7 @@ async def handle_requests_callback(
             return True
         state["pending_speed_mode"] = "all"
         state.pop("pending_requests_all", None)
-        await edit("<b>Select Speed</b>\n\nHow fast should requests be sent?", get_speed_markup())
+        await edit(ui.panel("Request speed", "choose how fast to send"), get_speed_markup())
         return True
 
     if data == "requests_current":
@@ -653,15 +622,16 @@ async def handle_requests_callback(
         )
         state["pending_speed_mode"] = "current"
         state["pending_account_name"] = account_name
-        await edit("<b>Select Speed</b>\n\nHow fast should requests be sent?", get_speed_markup())
+        await edit(ui.panel("Request speed", "choose how fast to send"), get_speed_markup())
         return True
 
     if data == "speed_custom":
         state["awaiting_custom_speed"] = True
-        await edit(
-            "<b>Custom Speed</b>\n\nSend your delay in seconds (e.g. <code>2.0</code>).\n"
-            "Range: 0.01–30\n\nSend /cancel to abort.",
-        )
+        await edit(ui.prompt(
+            "Custom speed", "Delay",
+            "Send the delay between requests in seconds, for example <code>2.0</code> (0.01–30).",
+            hint="Send /cancel to abort.",
+        ))
         return True
 
     if data == "requests_cancel":
@@ -692,7 +662,7 @@ async def handle_requests_callback(
     if data.startswith("speed_"):
         selected = data.split("_", 1)[1]
         if selected not in SPEED_LEVELS:
-            await edit("Unknown speed selected.")
+            await edit(ui.warning(ui.STALE_SELECTION))
             return True
         speed_value = SPEED_LEVELS[selected][1]
         mode = state.pop("pending_speed_mode", None)
@@ -721,7 +691,7 @@ async def handle_requests_callback(
             await _start_all_run(user_id, state, bot, tokens, speed_value, callback_query.message)
             return True
 
-        await edit("Speed selection is not valid here.")
+        await edit(ui.warning(ui.STALE_SELECTION))
         return True
 
     return False

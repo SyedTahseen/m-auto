@@ -48,14 +48,11 @@ async def set_blocklist_active(user_id, active: bool) -> None:
 
 
 def _blocklist_text(active: bool, permanent: int, temporary: int) -> str:
-    status_label = "ON" if active else "OFF"
-    return (
-        f"<b>Blocklist</b>\n\n"
-        f"Status: <b>{status_label}</b>\n"
-        f"Permanent blocks: <b>{permanent}</b>\n"
-        f"Temporary blocks: <b>{temporary}</b>\n\n"
-        f"<i>Temporary blocks are cleared between sessions.\n"
-        f"Permanent blocks persist forever.</i>"
+    return ui.status_panel(
+        "Blocklist",
+        [ui.kv("Permanent blocks", permanent), ui.kv("Temporary blocks", temporary)],
+        "Temporary blocks are cleared between sessions. Permanent blocks persist.",
+        enabled=active,
     )
 
 
@@ -74,12 +71,12 @@ async def _send_blocklist_ui(target, edit: bool = True) -> None:
     text = await _panel_text(user_id)
 
     if isinstance(target, types.CallbackQuery):
-        await target.message.edit_text(text, reply_markup=BLOCKLIST_MARKUP, parse_mode="HTML")
+        await target.message.edit_text(text, reply_markup=BLOCKLIST_MARKUP)
         await target.answer()
     elif edit and hasattr(target, "edit_text"):
-        await target.edit_text(text, reply_markup=BLOCKLIST_MARKUP, parse_mode="HTML")
+        await target.edit_text(text, reply_markup=BLOCKLIST_MARKUP)
     else:
-        await target.answer(text, reply_markup=BLOCKLIST_MARKUP, parse_mode="HTML")
+        await target.answer(text, reply_markup=BLOCKLIST_MARKUP)
 
 
 async def blocklist_command(message_or_callback, edit: bool = True) -> None:
@@ -92,13 +89,13 @@ async def handle_blocklist_callback(callback_query: types.CallbackQuery) -> bool
 
     if data == "blocklist_on":
         await set_blocklist_active(user_id, True)
-        await callback_query.answer("Blocklist is now ON.")
+        await callback_query.answer("Blocklist turned on.")
     elif data == "blocklist_off":
         await set_blocklist_active(user_id, False)
-        await callback_query.answer("Blocklist is now OFF.")
+        await callback_query.answer("Blocklist turned off.")
     elif data == "blocklist_clear":
         await clear_temporary_blocklist(user_id)
-        await callback_query.answer("Temporary blocklist cleared.")
+        await callback_query.answer("Temporary blocks cleared.")
     else:
         return False
 
@@ -106,7 +103,6 @@ async def handle_blocklist_callback(callback_query: types.CallbackQuery) -> bool
         await callback_query.message.edit_text(
             await _panel_text(user_id),
             reply_markup=BLOCKLIST_MARKUP,
-            parse_mode="HTML",
         )
     except Exception as e:
         if "message is not modified" not in str(e):

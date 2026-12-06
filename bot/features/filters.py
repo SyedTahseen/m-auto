@@ -89,12 +89,12 @@ async def filter_command(msg, edit: bool = False) -> None:
     text = (
         ui.panel("Filters", "set your preferences")
         if token
-        else ui.NO_ACTIVE_ACCOUNT
+        else ui.warning("No active account", "Select one in Tools → Accounts.")
     )
     if edit and hasattr(msg, "edit_text"):
-        await msg.edit_text(text, reply_markup=get_filter_keyboard(), parse_mode="HTML")
+        await msg.edit_text(text, reply_markup=get_filter_keyboard())
     else:
-        await msg.answer(text, reply_markup=get_filter_keyboard(), parse_mode="HTML")
+        await msg.answer(text, reply_markup=get_filter_keyboard())
 
 
 async def set_filter(callback_query: types.CallbackQuery) -> None:
@@ -102,8 +102,8 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
     token = await get_current_account(user_id)
     if not token:
         await callback_query.message.edit_text(
-            ui.NO_ACTIVE_ACCOUNT,
-            reply_markup=get_filter_keyboard(), parse_mode="HTML",
+            ui.warning("No active account", "Select one in Tools → Accounts."),
+            reply_markup=get_filter_keyboard(),
         )
         await callback_query.answer()
         return
@@ -115,21 +115,21 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
 
     if d == "filter_gender":
         await callback_query.message.edit_text(
-            ui.panel("Gender", "select a filter"), reply_markup=get_gender_keyboard(), parse_mode="HTML"
+            ui.panel("Gender", "select a filter"), reply_markup=get_gender_keyboard()
         )
         await callback_query.answer()
         return
 
     if d == "filter_age":
         await callback_query.message.edit_text(
-            ui.panel("Age", "select a minimum age"), reply_markup=get_age_keyboard(), parse_mode="HTML"
+            ui.panel("Age", "select a minimum age"), reply_markup=get_age_keyboard()
         )
         await callback_query.answer()
         return
 
     if d == "filter_nationality":
         await callback_query.message.edit_text(
-            ui.panel("Nationality", "select a country"), reply_markup=get_nationality_keyboard(), parse_mode="HTML"
+            ui.panel("Nationality", "select a country"), reply_markup=get_nationality_keyboard()
         )
         await callback_query.answer()
         return
@@ -143,17 +143,17 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
     if d.startswith("filter_gender_"):
         gender = d.split("_")[-1]
         filter_data["filterGenderType"] = GENDER_MAP.get(gender, 5)
-        confirm_msg = f"Filter updated: Gender set to {gender.capitalize()}"
+        confirm_msg = ui.success("Filter updated", ui.kv("Gender", gender.capitalize()))
 
     elif d.startswith("filter_age_"):
         age = int(d.split("_")[-1])
         filter_data["filterBirthYearFrom"] = datetime.now().year - age
-        confirm_msg = f"Filter updated: Age set to {age}"
+        confirm_msg = ui.success("Filter updated", ui.kv("Minimum age", age))
 
     elif d.startswith("filter_nationality_"):
         nationality = d.split("_")[-1]
         filter_data["filterNationalityCode"] = "" if nationality == "all" else nationality
-        confirm_msg = f"Filter updated: Nationality set to {'All' if nationality == 'all' else nationality.upper()}"
+        confirm_msg = ui.success("Filter updated", ui.kv("Nationality", "All" if nationality == "all" else nationality.upper()))
 
     else:
         return
@@ -165,15 +165,15 @@ async def set_filter(callback_query: types.CallbackQuery) -> None:
         async with session.post(meeff.FILTER_URL, data=json.dumps(filter_data), headers=headers) as resp:
             if resp.status == 200:
                 await callback_query.message.edit_text(
-                    f"{confirm_msg}\n\n<b>Filters</b> — set your preferences:",
-                    reply_markup=get_filter_keyboard(), parse_mode="HTML",
+                    f"{confirm_msg}\n\n{ui.panel('Filters', 'set your preferences')}",
+                    reply_markup=get_filter_keyboard(),
                 )
             else:
                 resp_text = await resp.text()
                 logger.warning("Filter update failed (%s): %s", resp.status, resp_text)
                 await callback_query.message.edit_text(
-                    f"Filter update failed.\n<code>{resp_text}</code>",
-                    reply_markup=get_filter_keyboard(), parse_mode="HTML",
+                    ui.failure("Filter update failed", f"<code>{ui.esc(resp_text[:300])}</code>"),
+                    reply_markup=get_filter_keyboard(),
                 )
 
     await callback_query.answer()

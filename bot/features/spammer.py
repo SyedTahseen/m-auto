@@ -12,18 +12,18 @@ from bot.core import meeff
 from bot import ui
 from bot.core.db import set_token, set_info_card, set_user_filters, set_device_info
 from bot.core.device_info import random_device_info
-from bot.features.signup import format_user_with_nationality, DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
+from bot.features.signup import DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
 from bot.core import net
 from bot.core.net import shared_session
 
 logger = logging.getLogger(__name__)
 
 SPAMMER_MENU = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="spammer_menu")]
 ])
 SPAMMER_DONE_PHOTOS = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_photos_done")],
-    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="spammer_menu")]
 ])
 SPAMMER_FINAL_DONE = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
@@ -35,10 +35,17 @@ def get_verify_markup():
         [InlineKeyboardButton(text="Verify All", callback_data="spammer_verify_all")],
         [InlineKeyboardButton(text="Resend All", callback_data="spammer_resend_all")],
         [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
-        [InlineKeyboardButton(text="Back to Menu", callback_data="spammer_menu")]
+        [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="spammer_menu")]
     ])
 
 spammer_states = {}
+
+PHOTO_LIMIT = 6
+SPAMMER_COUNTRY_PROMPT = "Enter a 2–3 letter country code, for example <code>US</code>, or <code>all</code> for every country."
+
+
+def ask(step: str, text: str) -> str:
+    return ui.prompt("Mass sign-up", step, text)
 
 def generate_gmail_dot_variants(email):
     if '@' not in email:
@@ -111,7 +118,7 @@ async def check_many_emails(emails, needed, concurrency=20):
 
 async def spammer_command(message: Message):
     spammer_states[message.chat.id] = {"stage": "menu"}
-    await message.answer("Spammer: Mass Signup. How many accounts to create? (2-50)", reply_markup=SPAMMER_MENU)
+    await message.answer(ask("Accounts", "How many accounts should be created? Enter a number from 2 to 50."), reply_markup=SPAMMER_MENU)
 
 async def spammer_message_handler(message: Message):
     user_id = message.chat.id
@@ -121,7 +128,7 @@ async def spammer_message_handler(message: Message):
     if message.text and message.text.startswith("/"):
         if state.get("stage") == "ask_photos" and message.text.strip().lower() == "/done":
             state["stage"] = "ask_country"
-            await message.answer("Enter a country code (e.g. US, UK, RU) or type 'all' for all countries:", reply_markup=SPAMMER_MENU)
+            await message.answer(ask("Filter country", SPAMMER_COUNTRY_PROMPT), reply_markup=SPAMMER_MENU)
             return True
         return False
 
@@ -129,46 +136,49 @@ async def spammer_message_handler(message: Message):
         try:
             count = int(message.text.strip())
             if not (2 <= count <= 50):
-                await message.answer("Enter a number between 2 and 50.", reply_markup=SPAMMER_MENU)
+                await message.answer(ui.warning("Invalid number", "Enter a number from 2 to 50."), reply_markup=SPAMMER_MENU)
                 return True
             state["count"] = count
             state["stage"] = "ask_email"
-            await message.answer("Enter your base Gmail address (e.g. john.doe@gmail.com). Only Gmail supported.", reply_markup=SPAMMER_MENU)
+            await message.answer(ask("Gmail address", "Enter the base Gmail address, for example <code>john.doe@gmail.com</code>.\nOnly Gmail addresses are supported."), reply_markup=SPAMMER_MENU)
         except Exception:
-            await message.answer("Invalid number. Try again.", reply_markup=SPAMMER_MENU)
+            await message.answer(ui.warning("Invalid number", "Enter a number from 2 to 50."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_email":
         email = message.text.strip().lower()
         if not (email.endswith('@gmail.com') and '@' in email):
-            await message.answer("Only Gmail supported. Try again.", reply_markup=SPAMMER_MENU)
+            await message.answer(ui.warning("Gmail required", "Only <code>@gmail.com</code> addresses are supported."), reply_markup=SPAMMER_MENU)
             return True
         state["email"] = email
         dot_variants = generate_gmail_dot_variants(email)
         state["dot_variants"] = dot_variants
         state["stage"] = "finding_emails"
-        checking_msg = await message.answer(
-            f"Found {len(dot_variants)} possible Gmail dot-combinations for {email}.\n"
-            f"Checking which combinations are available (this may take a while)…"
-        )
+        checking_msg = await message.answer(ui.working("Checking available addresses") + "\n\n" + ui.kv("Variants found", len(dot_variants)) + "\n" + ui.hint("This may take a while."))
         available_emails = await check_many_emails(dot_variants, needed=state["count"])
-        if len(available_emails) < state["count"]:
+        wanted = state["count"]
+        if len(available_emails) < wanted:
             await checking_msg.edit_text(
-                f"Found {len(dot_variants)} possible Gmail dot-combinations for {email}.\n"
-                f"Only found {len(available_emails)} available emails:\n"
-                + "\n".join(available_emails) +
-                "\n\nTry a different base or lower the count.",
-                reply_markup=SPAMMER_MENU
+                ui.warning(
+                    "Not enough addresses",
+                    f"{ui.kv('Variants found', len(dot_variants))}\n"
+                    f"{ui.kv('Available', f'{len(available_emails)} of {wanted}')}\n"
+                    + "\n".join(f"<code>{ui.esc(e)}</code>" for e in available_emails)
+                    + "\n\nTry a different base address or a lower count.",
+                ),
+                reply_markup=SPAMMER_MENU,
             )
             state["stage"] = "ask_email"
             return True
         state["emails"] = available_emails[:state["count"]]
         await checking_msg.edit_text(
-            f"Found {len(dot_variants)} possible Gmail dot-combinations for {email}.\n"
-            f"Available for signup ({len(state['emails'])}):\n"
-            + "\n".join(state["emails"]) +
-            "\n\nEnter password for all accounts:",
-            reply_markup=SPAMMER_MENU
+            ui.success(
+                f"{len(state['emails'])} addresses available",
+                "\n".join(f"<code>{ui.esc(e)}</code>" for e in state["emails"]),
+            )
+            + "\n\n"
+            + ask("Password", "Enter the password to use for all accounts."),
+            reply_markup=SPAMMER_MENU,
         )
         state["stage"] = "ask_password"
         return True
@@ -176,34 +186,34 @@ async def spammer_message_handler(message: Message):
     if state.get("stage") == "ask_password":
         state["password"] = message.text.strip()
         state["stage"] = "ask_name"
-        await message.answer("Enter display name for all accounts:", reply_markup=SPAMMER_MENU)
+        await message.answer(ask("Name", "Enter the display name for all accounts."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_name":
         state["name"] = message.text.strip()
         state["stage"] = "ask_gender"
-        await message.answer("Enter gender for all accounts (M/F):", reply_markup=SPAMMER_MENU)
+        await message.answer(ask("Gender", "Enter <code>M</code> or <code>F</code> for all accounts."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_gender":
         gender = message.text.strip().upper()
         if gender not in ("M", "F"):
-            await message.answer("Enter M or F for gender:", reply_markup=SPAMMER_MENU)
+            await message.answer(ui.warning("Invalid gender", "Enter <code>M</code> or <code>F</code>."), reply_markup=SPAMMER_MENU)
             return True
         state["gender"] = gender
 
         state["stage"] = "ask_signup_country"
-        await message.answer("Enter the country code for SIGNUP (nationality, e.g. US, UK, RU):", reply_markup=SPAMMER_MENU)
+        await message.answer(ask("Nationality", "Enter the 2–3 letter country code the accounts sign up with, for example <code>US</code>."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_signup_country":
         signup_country = message.text.strip().upper()
         if not (2 <= len(signup_country) <= 3):
-            await message.answer("Enter a valid 2- or 3-letter country code (e.g. US, UK, RU):", reply_markup=SPAMMER_MENU)
+            await message.answer(ui.warning("Invalid country code", "Enter 2–3 letters, for example <code>US</code>."), reply_markup=SPAMMER_MENU)
             return True
         state["signup_country"] = signup_country
         state["stage"] = "ask_desc"
-        await message.answer("Enter profile description for all accounts:", reply_markup=SPAMMER_MENU)
+        await message.answer(ask("Description", "Enter the profile description for all accounts."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_desc":
@@ -211,15 +221,19 @@ async def spammer_message_handler(message: Message):
         state["photos"] = []
         state["stage"] = "ask_photos"
         await message.answer(
-            "Send up to 6 profile pictures (shared by all accounts). Send each as a photo. When done, click 'Done' or send /done.",
-            reply_markup=SPAMMER_DONE_PHOTOS
+            ask(
+                "Photos",
+                f"Send up to {PHOTO_LIMIT} profile photos, shared by all accounts, one at a time as photos (not files).\n"
+                "Tap Done or send /done when finished.",
+            ),
+            reply_markup=SPAMMER_DONE_PHOTOS,
         )
         return True
 
     if state.get("stage") == "ask_photos":
         if message.content_type == "photo":
-            if len(state["photos"]) >= 6:
-                await message.answer("Already got 6 photos. Click Done or /done.", reply_markup=SPAMMER_DONE_PHOTOS)
+            if len(state["photos"]) >= PHOTO_LIMIT:
+                await message.answer(ui.info("Photo limit reached", "Tap Done or send /done to continue."), reply_markup=SPAMMER_DONE_PHOTOS)
                 return True
             photo = message.photo[-1]
             file = await message.bot.get_file(photo.file_id)
@@ -230,14 +244,14 @@ async def spammer_message_handler(message: Message):
             img_url = await meeff_upload_image(img_bytes)
             if img_url:
                 state["photos"].append(img_url)
-                await message.answer(f"Photo uploaded ({len(state['photos'])}/6).")
+                await message.answer(ui.success(f"Photo {len(state['photos'])}/{PHOTO_LIMIT} uploaded"))
             else:
-                await message.answer("Photo upload failed. Please try again.")
-            if len(state["photos"]) == 6:
-                await message.answer("You've uploaded 6 photos. Click Done or /done.", reply_markup=SPAMMER_DONE_PHOTOS)
+                await message.answer(ui.failure("Photo upload failed", "Try sending it again."))
+            if len(state["photos"]) == PHOTO_LIMIT:
+                await message.answer(ui.info("Photo limit reached", "Tap Done or send /done to continue."), reply_markup=SPAMMER_DONE_PHOTOS)
             return True
         else:
-            await message.answer("Send a photo or click Done.", reply_markup=SPAMMER_DONE_PHOTOS)
+            await message.answer(ui.warning("Photo expected", "Send a photo (not a file), or tap Done."), reply_markup=SPAMMER_DONE_PHOTOS)
             return True
 
     if state.get("stage") == "ask_country":
@@ -245,87 +259,85 @@ async def spammer_message_handler(message: Message):
         if cc == "" or cc == "ALL":
             state["filter_country"] = ""
             state["stage"] = "ask_age_from"
-            await message.answer("Enter minimum age (e.g. 18):", reply_markup=SPAMMER_MENU)
+            await message.answer(ask("Minimum age", "Enter the minimum age, for example <code>18</code>."), reply_markup=SPAMMER_MENU)
             return True
         if not (2 <= len(cc) <= 3):
-            await message.answer("Enter a valid 2- or 3-letter country code (e.g. US, UK, RU), or type 'all' for all countries:", reply_markup=SPAMMER_MENU)
+            await message.answer(ui.warning("Invalid country code", SPAMMER_COUNTRY_PROMPT), reply_markup=SPAMMER_MENU)
             return True
         state["filter_country"] = cc
         state["stage"] = "ask_age_from"
-        await message.answer("Enter minimum age (e.g. 18):", reply_markup=SPAMMER_MENU)
+        await message.answer(ask("Minimum age", "Enter the minimum age, for example <code>18</code>."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_age_from":
         try:
             min_age = int(message.text.strip())
-            if not (14 <= min_age <= 99):
-                raise Exception()
-            state["filter_min_age"] = min_age
-            state["stage"] = "ask_age_to"
-            await message.answer("Enter maximum age (e.g. 35):", reply_markup=SPAMMER_MENU)
-        except Exception:
-            await message.answer("Enter a valid minimum age (14-99):", reply_markup=SPAMMER_MENU)
+        except ValueError:
+            min_age = 0
+        if not (14 <= min_age <= 99):
+            await message.answer(ui.warning("Invalid minimum age", "Enter a number from 14 to 99."), reply_markup=SPAMMER_MENU)
+            return True
+        state["filter_min_age"] = min_age
+        state["stage"] = "ask_age_to"
+        await message.answer(ask("Maximum age", "Enter the maximum age, for example <code>35</code>."), reply_markup=SPAMMER_MENU)
         return True
 
     if state.get("stage") == "ask_age_to":
+        min_age = state["filter_min_age"]
         try:
             max_age = int(message.text.strip())
-            min_age = state["filter_min_age"]
-            if not (min_age <= max_age <= 99):
-                raise Exception()
-            state["filter_max_age"] = max_age
-            year = datetime.now().year
-            filter_obj = dict(DEFAULT_FILTER)
-            if state["filter_country"]:
-                filter_obj["filterNationalityCode"] = state["filter_country"]
+        except ValueError:
+            max_age = 0
+        if not (min_age <= max_age <= 99):
+            await message.answer(
+                ui.warning("Invalid maximum age", f"Enter a number from {min_age} to 99."),
+                reply_markup=SPAMMER_MENU,
+            )
+            return True
+        state["filter_max_age"] = max_age
+        year = datetime.now().year
+        filter_obj = dict(DEFAULT_FILTER)
+        filter_obj["filterNationalityCode"] = state["filter_country"] or ""
+        filter_obj["filterBirthYearFrom"] = year - max_age
+        filter_obj["filterBirthYearTo"] = year - min_age
+        state["filter_obj"] = filter_obj
+        state["stage"] = "signup_submit"
+        signup_msg = await message.answer(ui.working(f"Creating {len(state['emails'])} accounts"))
+        accounts = []
+        for eml in state["emails"]:
+            user_state = {
+                "email": eml,
+                "password": state["password"],
+                "name": state["name"],
+                "gender": state["gender"],
+                "desc": state["desc"],
+                "photos": state["photos"],
+                "filters": filter_obj.copy(),
+                "signup_country": state.get("signup_country", "US"),
+                "device_info": random_device_info(),
+            }
+            signup_result = await try_signup(user_state)
+            if signup_result.get("user", {}).get("_id"):
+                initial_login = await try_signin(user_state["email"], user_state["password"], user_state.get("device_info"))
+                if initial_login.get("accessToken"):
+                    user_state["pending_access_token"] = initial_login["accessToken"]
+                accounts.append(user_state)
             else:
-                filter_obj["filterNationalityCode"] = ""
-            filter_obj["filterBirthYearFrom"] = year - max_age
-            filter_obj["filterBirthYearTo"] = year - min_age
-            state["filter_obj"] = filter_obj
-            state["stage"] = "signup_submit"
-            signup_msg = await message.answer("Starting mass signup. Please wait, accounts are being created…")
-            accounts = []
-            for eml in state["emails"]:
-                user_state = {
-                    "email": eml,
-                    "password": state["password"],
-                    "name": state["name"],
-                    "gender": state["gender"],
-                    "desc": state["desc"],
-                    "photos": state["photos"],
-                    "filters": filter_obj.copy(),
-                    "signup_country": state.get("signup_country", "US"),
-                    "device_info": random_device_info()
-                }
-                signup_result = await try_signup(user_state)
-                if signup_result.get("user", {}).get("_id"):
-
-                    initial_login = await try_signin(user_state["email"], user_state["password"], user_state.get("device_info"))
-                    if initial_login.get("accessToken"):
-                        user_state["pending_access_token"] = initial_login["accessToken"]
-                    accounts.append(user_state)
-                else:
-                    accounts.append(dict(user_state, signup_failed=True, error=signup_result.get("errorMessage", "Registration failed.")))
-            state["accounts"] = accounts
-            created = [u["email"] for u in accounts if not u.get("signup_failed")]
-            failed = [f"{u['email']}: {u.get('error')}" for u in accounts if u.get("signup_failed")]
-            msg = (
-                f"Accounts created: {len(created)}\n\n" +
-                "Created:\n" +
-                "\n".join(created) +
-                ("\n\nFailed:\n" + "\n".join(failed) if failed else "") +
-                "\n\nPlease verify these emails in your inbox. When verified, click 'Verify All'."
-            )
-            state["stage"] = "verify"
-            state["verified"] = []
-            state["not_verified"] = [u["email"] for u in accounts if not u.get("signup_failed")]
-            await signup_msg.edit_text(
-                msg,
-                reply_markup=get_verify_markup()
-            )
-        except Exception:
-            await message.answer("Enter a valid maximum age (must be at least minimum age and <= 99):", reply_markup=SPAMMER_MENU)
+                accounts.append(dict(user_state, signup_failed=True, error=signup_result.get("errorMessage", "Registration failed.")))
+        state["accounts"] = accounts
+        created = [u["email"] for u in accounts if not u.get("signup_failed")]
+        failed = [(u["email"], u.get("error")) for u in accounts if u.get("signup_failed")]
+        detail = [ui.kv("Created", len(created)), *(f"<code>{ui.esc(e)}</code>" for e in created)]
+        if failed:
+            detail += ["", ui.kv("Failed", len(failed)), *(f"<code>{ui.esc(e)}</code> — {ui.esc(err)}" for e, err in failed)]
+        detail += ["", ui.hint("Verify these emails in your inbox, then tap Verify All.")]
+        state["stage"] = "verify"
+        state["verified"] = []
+        state["not_verified"] = list(created)
+        await signup_msg.edit_text(
+            ui.success("Accounts created", "\n".join(detail)),
+            reply_markup=get_verify_markup(),
+        )
         return True
 
     return False
@@ -338,16 +350,13 @@ async def spammer_callback_handler(callback: CallbackQuery):
 
     if callback.data == "spammer_menu":
         spammer_states.pop(user_id, None)
-        await callback.message.edit_text("Spammer menu closed.", reply_markup=None)
+        await callback.message.edit_text(ui.cancelled("Mass sign-up"), reply_markup=None)
         await callback.answer()
         return True
 
     if callback.data == "spammer_photos_done":
         state["stage"] = "ask_country"
-        await callback.message.edit_text(
-            "Enter a country code (e.g. US, UK, RU) or type 'all' for all countries:",
-            reply_markup=SPAMMER_MENU
-        )
+        await callback.message.edit_text(ask("Filter country", SPAMMER_COUNTRY_PROMPT), reply_markup=SPAMMER_MENU)
         await callback.answer()
         return True
 
@@ -365,12 +374,11 @@ async def spammer_callback_handler(callback: CallbackQuery):
             account = email_to_account[email]
 
             await callback.message.edit_text(
-                f"Verifying account {idx + 1}/{total}\n"
-                f"<code>{email}</code>\n\n"
-                f"Done so far: {len(verified)}\n"
-                f"Unverified so far: {len(still_unverified)}",
-                parse_mode="HTML",
-                reply_markup=None
+                f"{ui.working(f'Verifying account {idx + 1}/{total}')}\n\n"
+                f"<code>{ui.esc(email)}</code>\n"
+                f"{ui.kv('Verified so far', len(verified))}\n"
+                f"{ui.kv('Unverified so far', len(still_unverified))}",
+                reply_markup=None,
             )
             login_result = await try_signin(account["email"], account["password"], account.get("device_info"), access_token=account.get("pending_access_token"))
             error_code = login_result.get("errorCode")
@@ -400,46 +408,45 @@ async def spammer_callback_handler(callback: CallbackQuery):
                         user_data["email"] = email
                         user_data["password"] = account["password"]
                         user_data["token"] = access_token
-                        info_card = format_user_with_nationality(user_data)
+                        info_card = ui.profile_card(user_data)
                         await set_info_card(user_id, access_token, info_card, email)
                         verified_infos.append(info_card)
                     verified.append(email)
             elif error_code in ("EmailVerificationRequired", "NotVerified"):
-                still_unverified.append(email + " (not verified)")
+                still_unverified.append(f"{email} (not verified)")
             else:
                 still_unverified.append(f"{email} ({error_msg})")
 
             if idx < total - 1:
                 for remaining in range(DELAY_SECONDS, 0, -1):
                     await callback.message.edit_text(
-                        f"Verifying account {idx + 1}/{total} done\n"
-                        f"<code>{email}</code> — {'verified' if email in verified else 'unverified'}\n\n"
-                        f"Done so far: {len(verified)}\n"
-                        f"Unverified so far: {len(still_unverified)}\n\n"
-                        f"Next account in {remaining}s…",
-                        parse_mode="HTML",
-                        reply_markup=None
+                        f"<b>Account {idx + 1}/{total}</b> — {'✅ verified' if email in verified else '⚠️ unverified'}\n\n"
+                        f"<code>{ui.esc(email)}</code>\n"
+                        f"{ui.kv('Verified so far', len(verified))}\n"
+                        f"{ui.kv('Unverified so far', len(still_unverified))}\n\n"
+                        f"{ui.hint(f'Next account in {remaining}s…')}",
+                        reply_markup=None,
                     )
                     await asyncio.sleep(1)
         state["verified"] = verified
         state["not_verified"] = [e.split(" ")[0] for e in still_unverified]
         if still_unverified:
-            msg = (
-                f"Verified accounts:\n{chr(10).join(verified) or 'None'}\n\n"
-                f"Unverified accounts:\n{chr(10).join(still_unverified)}\n\n"
-                "Please verify your email inbox for the above unverified accounts.\n"
-                "You may click 'Resend All' to resend verification emails for unverified accounts, "
-                "then 'Verify All' again after verifying."
+            msg = ui.warning(
+                "Some accounts are not verified",
+                f"{ui.kv('Verified', len(verified))}\n"
+                + "".join(f"<code>{ui.esc(e)}</code>\n" for e in verified)
+                + f"\n{ui.kv('Unverified', len(still_unverified))}\n"
+                + "".join(f"{ui.esc(e)}\n" for e in still_unverified)
+                + f"\n{ui.hint('Verify the emails, or tap Resend All to send new links, then tap Verify All again.')}",
             )
             await callback.message.edit_text(
                 msg,
                 reply_markup=get_verify_markup()
             )
         else:
-            msg = (
-                f"All accounts have been verified and saved.\n"
-                "You can now use these accounts.\n\n"
-                "Accounts:\n" + "\n".join(verified)
+            msg = ui.success(
+                "All accounts verified and saved",
+                "\n".join(f"<code>{ui.esc(e)}</code>" for e in verified),
             )
             await callback.message.edit_text(msg, reply_markup=SPAMMER_FINAL_DONE)
             state.clear()
@@ -459,23 +466,21 @@ async def spammer_callback_handler(callback: CallbackQuery):
                 account["pending_access_token"] = access_token
                 resend_result = await resend_verification_email(access_token)
                 if resend_result.get("errorCode") in ("", None):
-                    resend_results.append(f"{account['email']}: Resend OK")
+                    resend_results.append(f"✅ <code>{ui.esc(account['email'])}</code>")
                 else:
-                    resend_results.append(f"{account['email']}: {resend_result.get('errorMessage', 'Unknown error')}")
+                    resend_results.append(f"❌ <code>{ui.esc(account['email'])}</code> — {ui.api_error(resend_result)}")
             else:
-                resend_results.append(f"{account['email']}: Cannot login to resend")
+                resend_results.append(f"❌ <code>{ui.esc(account['email'])}</code> — could not sign in to resend")
         await callback.message.edit_text(
-            "Verification emails resent where possible:\n"
-            + "\n".join(resend_results)
-            + "\n\nNow verify in your inbox, then click 'Verify All' again.",
-            reply_markup=get_verify_markup()
+            ui.info("Verification emails sent", "\n".join(resend_results) + f"\n\n{ui.hint('Verify the emails, then tap Verify All.')}"),
+            reply_markup=get_verify_markup(),
         )
         await callback.answer()
         return True
 
     if callback.data == "spammer_final_done":
         spammer_states.pop(user_id, None)
-        await callback.message.edit_text("Spammer flow finished. All accounts processed.", reply_markup=None)
+        await callback.message.edit_text(ui.success("Mass sign-up finished", "All accounts have been processed."), reply_markup=None)
         await callback.answer()
         return True
 

@@ -6,6 +6,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, Router, types
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiogram.types import BotCommand, InlineKeyboardMarkup
 from aiogram.types.callback_query import CallbackQuery
@@ -59,7 +61,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-bot = Bot(token=API_TOKEN)
+bot = Bot(token=API_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 router = Router()
 dp = Dispatcher()
 
@@ -131,7 +133,7 @@ def build_accounts_buttons(tokens: list[dict], current_token: str | None, page: 
         if cc:
             label = f"{label} | {cc}"
         if is_current:
-            label = f"[>] {label}"
+            label = f"✅ {label}"
         active = token.get("active", True)
         buttons.append([
             ui.button(label, f"set_account_{i}_{page}"),
@@ -158,14 +160,14 @@ async def _show_accounts(message, user_id: int, page: int = 0) -> None:
     current_token = await get_current_account(user_id)
     if not tokens:
         await message.edit_text(
-            "<b>Manage Accounts</b>\n\nNo accounts saved yet.\nSend a token to add one.",
-            reply_markup=back_markup, parse_mode="HTML",
+            ui.info("No accounts yet", "Send a token in this chat to add one."),
+            reply_markup=back_markup,
         )
     else:
         total = len(tokens)
         await message.edit_text(
-            f"<b>Manage Accounts</b> ({total} total, oldest first)\n\nTap an account to select it as active.",
-            reply_markup=build_accounts_buttons(tokens, current_token, page), parse_mode="HTML",
+            f"{ui.panel('Accounts', f'{total} total, oldest first')}\n\n{ui.hint('Tap an account to make it active.')}",
+            reply_markup=build_accounts_buttons(tokens, current_token, page),
         )
 
 
@@ -178,13 +180,13 @@ async def password_command(message: types.Message) -> None:
         return
     if args[1] == TEMP_PASSWORD:
         password_access[user_id] = datetime.now() + timedelta(hours=1)
-        await message.reply("Access granted for one hour.")
+        await message.reply(ui.success("Access granted", "Valid for one hour."))
         try:
             await bot.delete_message(chat_id=user_id, message_id=message.message_id)
         except Exception:
             pass
     else:
-        await message.reply("Incorrect password.")
+        await message.reply(ui.failure("Incorrect password"))
 
 
 @router.message(Command("start"))
@@ -203,7 +205,7 @@ async def tools_command(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
         await message.reply(ui.NOT_AUTHORIZED)
         return
-    await message.answer(ui.panel("Tools"), reply_markup=get_tools_markup(), parse_mode="HTML")
+    await message.answer(ui.panel("Tools"), reply_markup=get_tools_markup())
 
 
 @router.message(Command("chatroom"))
@@ -250,12 +252,12 @@ async def invoke_command(message: types.Message) -> None:
         for token_obj in disabled:
             await delete_token(user_id, token_obj["token"])
         names = "\n".join(
-            f"{t['name']} ({t['email']})" if t.get("email") else t["name"]
+            ui.esc(f"{t['name']} ({t['email']})" if t.get("email") else t["name"])
             for t in disabled
         )
-        await message.reply(f"Deleted {len(disabled)} disabled account(s):\n{names}")
+        await message.reply(ui.success(f"Removed {len(disabled)} disabled account(s)", names))
     else:
-        await message.reply("All accounts are working.")
+        await message.reply(ui.success("All accounts are working"))
 
 
 @router.message(Command("add"))
@@ -277,14 +279,14 @@ async def add_person_command(message: types.Message) -> None:
         async with shared_session() as session:
             _, data = await meeff.like(session, meeff.headers(token), person_id)
         if data.get("errorCode") == "LikeExceeded":
-            await message.reply("Daily like limit reached.")
+            await message.reply(ui.QUOTA_REACHED)
         elif data.get("errorCode"):
-            await message.reply(f"Add failed: {data.get('errorMessage', 'Unknown error')}")
+            await message.reply(ui.failure("Couldn't add person", ui.api_error(data)))
         else:
-            await message.reply(f"Added person: {person_id}")
+            await message.reply(ui.success("Person added", ui.kv("ID", person_id, code=True)))
     except Exception as e:
         logger.error("Error adding person: %s", e)
-        await message.reply("Add failed: unexpected error.")
+        await message.reply(ui.failure("Couldn't add person", "An unexpected error occurred."))
 
 
 @router.message(Command("location"))
@@ -297,19 +299,19 @@ async def location_command(message: types.Message) -> None:
     if not args:
         current = await get_explore_location(user_id)
         if current:
-            await message.reply(f"Location: {current[0]}, {current[1]}.\n" + ui.usage("location", "lat", "lng"))
+            await message.reply(f"{ui.kv('Location', f'{current[0]}, {current[1]}')}\n\n{ui.usage('location', 'lat', 'lng')}")
         else:
-            await message.reply("No location set.\n" + ui.usage("location", "lat", "lng"))
+            await message.reply(ui.NO_LOCATION)
         return
     try:
         lat, lng = float(args[0]), float(args[1])
         if not (-90 <= lat <= 90 and -180 <= lng <= 180):
             raise ValueError
     except (ValueError, IndexError):
-        await message.reply("Invalid location.\n" + ui.usage("location", "lat", "lng"))
+        await message.reply(ui.warning("Invalid location", f"Latitude must be -90 to 90 and longitude -180 to 180.\n\n{ui.usage('location', 'lat', 'lng')}"))
         return
     await set_explore_location(user_id, lat, lng)
-    await message.reply(f"Location saved: {lat}, {lng}.")
+    await message.reply(ui.success("Location saved", ui.kv("Location", f"{lat}, {lng}")))
 
 
 @router.message(Command("proxy"))
@@ -335,10 +337,10 @@ async def blockadd_command(message: types.Message) -> None:
         return
     block_id = args[1]
     if await is_user_blocked(user_id, block_id):
-        await message.reply(f"User {block_id} is already blocked.")
+        await message.reply(ui.info("Already blocked", ui.kv("User", block_id, code=True)))
         return
     await add_to_permanent_blocklist(user_id, block_id)
-    await message.reply(f"User {block_id} has been permanently blocked.")
+    await message.reply(ui.success("User blocked permanently", ui.kv("User", block_id, code=True)))
 
 
 @router.message(Command("aio"))
@@ -346,7 +348,7 @@ async def aio_command(message: types.Message) -> None:
     if not has_valid_access(message.chat.id):
         await message.reply(ui.NOT_AUTHORIZED)
         return
-    await message.answer(ui.panel("All-in-One"), reply_markup=aio_markup, parse_mode="HTML")
+    await message.answer(ui.panel("All-in-One"), reply_markup=aio_markup)
 
 
 @router.message(Command("countries"))
@@ -365,7 +367,7 @@ async def spam_command(message: types.Message) -> None:
 @router.message(Command("transfer"))
 async def transfer_command(message: types.Message) -> None:
     if not is_admin(message.chat.id):
-        await message.reply("Only admins can transfer data.")
+        await message.reply(ui.ADMINS_ONLY)
         return
     args = message.text.strip().split()
     if len(args) < 2:
@@ -374,14 +376,14 @@ async def transfer_command(message: types.Message) -> None:
     try:
         to_user_id = int(args[1])
     except ValueError:
-        await message.reply("Invalid user ID format.")
+        await message.reply(ui.warning("Invalid user ID", "The destination must be a numeric Telegram user ID."))
         return
     from_user_id = message.chat.id
     if to_user_id == from_user_id:
-        await message.reply("Cannot transfer to yourself.")
+        await message.reply(ui.warning("Invalid destination", "You cannot transfer data to yourself."))
         return
     await transfer_user_data(from_user_id, to_user_id)
-    await message.reply(f"All tokens and settings transferred to user {to_user_id}.")
+    await message.reply(ui.success("Data transferred", ui.kv("To user", to_user_id, code=True)))
 
 
 @router.message(Command("assign"))
@@ -392,15 +394,16 @@ async def assign_command(message: types.Message) -> None:
         return
     tokens = await get_tokens(user_id)
     if not tokens:
-        await message.reply("No enabled accounts found. Turn one on in Tools → Accounts first.")
+        await message.reply(ui.warning("No enabled accounts", "Turn one on in Tools → Accounts."))
         return
 
-    status = await message.reply(f"Refreshing tokens for {len(tokens)} active account(s)…")
+    results: list[str] = []
+    status = await message.reply(ui.working(f"Refreshing {len(tokens)} account(s)"))
     async with shared_session() as session:
         for idx, token_info in enumerate(tokens):
             old_token = token_info["token"]
-            account_name = token_info.get("name", f"Account {idx + 1}")
-            await status.edit_text(f"[{idx+1}/{len(tokens)}] Processing: {account_name}")
+            account_name = token_info.get("name", ui.default_account_name(idx))
+            await status.edit_text(f"{ui.working('Refreshing tokens')}\n\n{ui.kv(f'{idx + 1}/{len(tokens)}', account_name)}")
 
             try:
                 async with session.post(
@@ -438,17 +441,17 @@ async def assign_command(message: types.Message) -> None:
                         email=token_info.get("email"),
                     )
                     await set_device_info(user_id, new_token, device)
-                    await status.edit_text(f"[{idx+1}/{len(tokens)}] Updated: {account_name}")
+                    results.append(f"✅ {ui.esc(account_name)}")
                 except Exception as e:
                     logger.error("Failed to save new token for %s: %s", account_name, e)
-                    await status.edit_text(f"[{idx+1}/{len(tokens)}] Error saving: {account_name}")
+                    results.append(f"❌ {ui.esc(account_name)} — could not save the new token")
             else:
-                err = j.get("errorCode") or j.get("errorMessage") or "Unknown error"
-                await status.edit_text(f"[{idx+1}/{len(tokens)}] Failed for {account_name}: {err}")
+                err = j.get("errorCode") or j.get("errorMessage") or "unknown error"
+                results.append(f"❌ {ui.esc(account_name)} — {ui.esc(err)}")
 
             await asyncio.sleep(1)
 
-    await status.edit_text("Token refresh completed.")
+    await status.edit_text(ui.success("Token refresh complete", "\n".join(results)))
 
 
 @router.message()
@@ -461,20 +464,20 @@ async def handle_main_message(message: types.Message) -> None:
         restore_pending.discard(user_id)
         doc = message.document
         if not (doc.file_name or "").endswith(".db"):
-            await message.reply("That doesn't look like a .db file. Restore cancelled.")
+            await message.reply(ui.warning("Restore cancelled", "The file must be a <code>.db</code> backup."))
             return
-        status_msg = await message.reply("Downloading and restoring database…")
+        status_msg = await message.reply(ui.working("Restoring database"))
         try:
             file_info = await bot.get_file(doc.file_id)
             buf = io.BytesIO()
             await bot.download_file(file_info.file_path, buf)
             await restore_db(buf.getvalue())
             await apply_saved_proxy()
-            await status_msg.edit_text("Database restored.")
+            await status_msg.edit_text(ui.success("Database restored"))
         except ValueError as e:
-            await status_msg.edit_text(f"Invalid file: {e}")
+            await status_msg.edit_text(ui.failure("Invalid file", ui.esc(e)))
         except Exception as e:
-            await status_msg.edit_text(f"Restore failed: {e}")
+            await status_msg.edit_text(ui.failure("Restore failed", ui.esc(e)))
         return
 
     if await spammer_message_handler(message):
@@ -486,7 +489,7 @@ async def handle_main_message(message: types.Message) -> None:
         if message.text and message.text.strip().lower() == "/cancel":
             state.pop("awaiting_custom_speed", None)
             state.pop("pending_speed_mode", None)
-            await message.reply("Custom speed cancelled.")
+            await message.reply(ui.cancelled("Custom speed"))
             return
         await handle_custom_speed_message(message, state, bot, get_tokens, get_current_account)
         return
@@ -499,7 +502,7 @@ async def handle_main_message(message: types.Message) -> None:
         return
 
     if not message.text:
-        await message.reply("Please provide a valid token.")
+        await message.reply(ui.warning("Token required", "Send your account token as text."))
         return
 
     text = message.text.strip()
@@ -509,19 +512,19 @@ async def handle_main_message(message: types.Message) -> None:
         await set_explore_url(user_id, text)
         found = meeff.location_from_url(text)
         if found:
-            await message.reply(f"Explore URL saved. Location: {found[0]}, {found[1]}.")
+            await message.reply(ui.success("Explore URL saved", ui.kv("Location", f"{found[0]}, {found[1]}")))
         else:
-            await message.reply(
-                "Explore URL saved, but it has no location in it.\n"
-                "Set one with /location <lat> <lng>."
-            )
+            await message.reply(ui.warning(
+                "Explore URL saved without a location",
+                f"Set one with {ui.cmd('location', 'lat', 'lng')}.",
+            ))
         return
 
 
     parts = text.split(" ")
     token = parts[0]
     if len(token) < 10:
-        await message.reply("Invalid token. Please try again.")
+        await message.reply(ui.warning("Invalid token", "The token looks too short. Check it and try again."))
         return
 
 
@@ -533,17 +536,17 @@ async def handle_main_message(message: types.Message) -> None:
             ) as resp:
                 result = await resp.json(content_type=None)
         if result.get("errorCode") == "AuthRequired":
-            await message.reply("Token is invalid or disabled.")
+            await message.reply(ui.failure("Token rejected", "It is invalid or the account is disabled."))
             return
     except Exception as e:
         logger.error("Error verifying token: %s", e)
-        await message.reply("Error verifying token. Please try again.")
+        await message.reply(ui.failure("Couldn't verify the token", "Try again in a moment."))
         return
 
     existing_tokens = await get_tokens(user_id)
-    account_name = " ".join(parts[1:]) if len(parts) > 1 else f"Account {len(existing_tokens) + 1}"
+    account_name = " ".join(parts[1:]) if len(parts) > 1 else ui.default_account_name(len(existing_tokens))
     await set_token(user_id, token, account_name)
-    await message.reply(f"Token saved as <b>{ui.esc(account_name)}</b>.", parse_mode="HTML")
+    await message.reply(ui.success("Token saved", ui.kv("Account", account_name)))
 
 
 @router.callback_query()
@@ -647,30 +650,24 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
             return
         info_card = await get_info_card(user_id, tokens[index]["token"])
         if info_card:
-            await callback_query.message.answer(info_card, parse_mode="HTML", disable_web_page_preview=False)
+            await callback_query.message.answer(info_card, disable_web_page_preview=False)
             await callback_query.answer()
         else:
-            await callback_query.answer("No info card for this account.")
+            await callback_query.answer("No profile card saved for this account.")
 
 
     elif data in ("back_to_menu", "open_tools"):
-        try:
-            await callback_query.message.edit_text(
-                ui.panel("Tools"), reply_markup=get_tools_markup(), parse_mode="HTML"
-            )
-        except Exception as e:
-            if "message is not modified" not in str(e):
-                raise
+        await ui.safe_edit(
+            bot, callback_query.message.chat.id, callback_query.message.message_id,
+            ui.panel("Tools"), get_tools_markup(),
+        )
         await callback_query.answer()
 
     elif data == "back_to_start":
-        try:
-            await callback_query.message.edit_text(
-                ui.WELCOME, reply_markup=start_markup
-            )
-        except Exception as e:
-            if "message is not modified" not in str(e):
-                raise
+        await ui.safe_edit(
+            bot, callback_query.message.chat.id, callback_query.message.message_id,
+            ui.WELCOME, start_markup,
+        )
         await callback_query.answer()
 
 
@@ -693,10 +690,14 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
             filename = f"meeff_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
             await callback_query.message.answer_document(
                 BufferedInputFile(db_bytes, filename=filename),
-                caption=f"DB backup ({len(db_bytes) // 1024} KB). Send back via Restore DB to restore.",
+                caption=ui.success(
+                    "Database backup",
+                    f"{ui.kv('Size', f'{len(db_bytes) // 1024} KB')}\n"
+                    f"{ui.hint('Send this file back after tapping Restore DB to restore it.')}",
+                ),
             )
         except Exception as e:
-            await callback_query.message.answer(f"Backup failed: {e}")
+            await callback_query.message.answer(ui.failure("Backup failed", ui.esc(e)))
 
     elif data == "db_restore":
         if not is_admin(user_id):
@@ -704,11 +705,11 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
             return
         restore_pending.add(user_id)
         await callback_query.answer()
-        await callback_query.message.answer(
-            "<b>Restore mode active.</b>\n\nSend your <code>.db</code> backup file now.\n"
-            "This will <b>completely replace</b> the current database!",
-            parse_mode="HTML",
-        )
+        await callback_query.message.answer(ui.warning(
+            "Restore mode",
+            "Send your <code>.db</code> backup file now.\n"
+            "This will <b>completely replace</b> the current database.",
+        ))
 
     else:
         await callback_query.answer()

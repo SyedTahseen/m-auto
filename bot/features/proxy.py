@@ -53,26 +53,20 @@ def describe(url: str) -> str:
 
 def _status_text(proxies: list[dict], note: str = "") -> str:
     active = next((p for p in proxies if p["active"]), None)
-    lines = []
-    if note:
-        lines += [note, ""]
-    lines.append(f"<b>Proxy</b>  [{'ON' if active else 'OFF'}]")
-    lines.append(f"<b>Route:</b> {ui.esc(describe(active['url'])) if active else 'Direct (no proxy)'}")
+    rows = [ui.kv("Route", describe(active["url"]) if active else "Direct (no proxy)")]
     if proxies:
-        lines.append(f"<b>Saved ({len(proxies)}):</b>")
-        for i, p in enumerate(proxies, 1):
-            lines.append(f"{i}. {'✅ ' if p['active'] else ''}{ui.esc(describe(p['url']))}")
+        rows.append(ui.kv(f"Saved ({len(proxies)})", ""))
+        rows += [f"{i}. {'✅ ' if p['active'] else ''}{ui.esc(describe(p['url']))}" for i, p in enumerate(proxies, 1)]
     else:
-        lines.append("<b>Saved:</b> none")
-    lines += [
+        rows.append(ui.kv("Saved", "none"))
+    rows += [
         "",
-        "Add: <code>/proxy add &lt;url&gt;</code>",
-        "Use: <code>/proxy use &lt;n&gt;</code> · Remove: <code>/proxy remove &lt;n&gt;</code>",
-        "Direct: <code>/proxy off</code> · Check: <code>/proxy test</code>",
-        "",
-        "Jobs already running finish on their previous route.",
+        f"Add: {ui.cmd('proxy add', 'url')}",
+        f"Use: {ui.cmd('proxy use', 'n')} · Remove: {ui.cmd('proxy remove', 'n')}",
+        "Direct: <code>/proxy off</code> · Test: <code>/proxy test</code>",
     ]
-    return "\n".join(lines)
+    panel = ui.status_panel("Proxy", rows, "Running jobs finish on their previous route.", enabled=active is not None)
+    return f"{note}\n\n{panel}" if note else panel
 
 
 def _markup(proxies: list[dict]):
@@ -102,8 +96,11 @@ async def _probe() -> str:
             except Exception:
                 ip = "unknown"
     except Exception as exc:
-        return f"❌ <b>Test failed:</b> {ui.esc(type(exc).__name__)}: {ui.esc(str(exc)[:200])}"
-    return f"✅ <b>Reachable</b> — Meeff replied HTTP {status} in {elapsed} ms\n<b>Exit IP:</b> {ui.esc(ip)}"
+        return ui.failure("Test failed", f"{ui.esc(type(exc).__name__)}: {ui.esc(str(exc)[:200])}")
+    return ui.success(
+        "Reachable",
+        f"{ui.kv('Meeff response', f'HTTP {status} in {elapsed} ms')}\n{ui.kv('Exit IP', ip, code=True)}",
+    )
 
 
 async def _show(message, note: str = "", edit: bool = False) -> None:
@@ -112,21 +109,25 @@ async def _show(message, note: str = "", edit: bool = False) -> None:
     if edit:
         await ui.safe_edit(message.bot, message.chat.id, message.message_id, text, markup)
     else:
-        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+        await message.answer(text, reply_markup=markup)
 
 
-async def _activate(proxy_id: int | None, proxies: list[dict]) -> str:
+def _result_note(ok: bool, text: str) -> str:
+    return ui.success(text) if ok else ui.warning(text)
+
+
+async def _activate(proxy_id: int | None, proxies: list[dict]) -> tuple[bool, str]:
     if proxy_id is not None and not any(p["id"] == proxy_id for p in proxies):
-        return "That proxy no longer exists."
+        return False, "That proxy no longer exists."
     if not await set_active_proxy(proxy_id):
-        return "That proxy no longer exists."
+        return False, "That proxy no longer exists."
     try:
         net.set_proxy(await get_active_proxy())
     except net.ProxyUnavailableError as exc:
         await set_active_proxy(None)
         net.set_proxy(None)
-        return f"⚠️ {exc}"
-    return "Switched to direct connection." if proxy_id is None else "Proxy activated."
+        return False, str(exc)
+    return True, "Using a direct connection." if proxy_id is None else "Proxy activated."
 
 
 async def proxy_command_handler(message: types.Message) -> None:
@@ -136,19 +137,19 @@ async def proxy_command_handler(message: types.Message) -> None:
 
     if action == "add":
         if len(args) < 2:
-            await message.reply(ui.usage("proxy add", "url") + "\n\n" + EXAMPLES, parse_mode="HTML")
+            await message.reply(f"{ui.usage('proxy add', 'url')}\n\n{EXAMPLES}")
             return
         try:
             url = parse_proxy_url(args[1])
         except ValueError as exc:
-            await message.reply(f"Invalid proxy. {ui.esc(exc)}\n\n{EXAMPLES}", parse_mode="HTML")
+            await message.reply(ui.warning("Invalid proxy", f"{ui.esc(exc)}\n\n{EXAMPLES}"))
             return
         try:
             await message.delete()
         except Exception:
             pass
         new_id = await add_proxy(url)
-        note = "Proxy added. Tap it to use it." if new_id else "That proxy is already saved."
+        note = ui.success("Proxy added", "Tap it below to use it.") if new_id else ui.info("Already saved")
         await _show(message, note)
         return
 
@@ -156,27 +157,26 @@ async def proxy_command_handler(message: types.Message) -> None:
         try:
             target = proxies[int(args[1]) - 1]
         except (IndexError, ValueError):
-            await message.reply(ui.usage(f"proxy {action}", "n") + "\nNumbers are shown in /proxy.")
+            await message.reply(f"{ui.usage(f'proxy {action}', 'n')}\n{ui.hint('Numbers are shown in /proxy.')}")
             return
         if action == "use":
-            note = ui.esc(await _activate(target["id"], proxies))
+            note = _result_note(*await _activate(target["id"], proxies))
         else:
             await delete_proxy(target["id"])
             if target["active"]:
                 net.set_proxy(None)
-                note = "Proxy removed. Now using a direct connection."
+                note = ui.success("Proxy removed", "Now using a direct connection.")
             else:
-                note = "Proxy removed."
+                note = ui.success("Proxy removed")
         await _show(message, note)
         return
 
     if action == "off":
-        await _activate(None, proxies)
-        await _show(message, "Switched to direct connection.")
+        await _show(message, _result_note(*await _activate(None, proxies)))
         return
 
     if action == "test":
-        wait = await message.answer("Testing connection…")
+        wait = await message.answer(ui.working("Testing connection"))
         result = await _probe()
         await ui.safe_edit(message.bot, message.chat.id, wait.message_id, result)
         return
@@ -207,7 +207,7 @@ async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: b
         return True
 
     if data == "proxy_off":
-        note = await _activate(None, proxies)
+        _, note = await _activate(None, proxies)
         await callback_query.answer(note)
         await _show(message, edit=True)
         return True
@@ -216,7 +216,7 @@ async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: b
     try:
         proxy_id = int(raw)
     except ValueError:
-        await callback_query.answer("Invalid data.")
+        await callback_query.answer("Invalid request.")
         return True
 
     target = next((p for p in proxies if p["id"] == proxy_id), None)
@@ -224,7 +224,7 @@ async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: b
         if target and target["active"]:
             await callback_query.answer("Already active.")
             return True
-        await callback_query.answer(await _activate(proxy_id, proxies))
+        await callback_query.answer((await _activate(proxy_id, proxies))[1])
     elif prefix == "proxy_del":
         if target is None:
             await callback_query.answer("That proxy no longer exists.")
@@ -232,7 +232,7 @@ async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: b
             await delete_proxy(proxy_id)
             if target["active"]:
                 net.set_proxy(None)
-                await callback_query.answer("Removed. Now using a direct connection.")
+                await callback_query.answer("Proxy removed. Using a direct connection.")
             else:
                 await callback_query.answer("Proxy removed.")
     else:

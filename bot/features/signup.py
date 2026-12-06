@@ -13,33 +13,6 @@ from bot.core.net import shared_session
 logger = logging.getLogger(__name__)
 
 
-def format_user_with_nationality(user: dict) -> str:
-    last_active = ui.time_ago(user.get("recentAt"))
-
-    photos = " ".join(
-        f"<a href='{ui.esc(url)}'>Photo</a>" for url in user.get("photoUrls", [])
-    )
-    card = (
-        f"<b>Name:</b> {ui.esc(str(user.get('name', 'N/A')))}\n"
-        f"<b>ID:</b> <code>{ui.esc(str(user.get('_id', 'N/A')))}</code>\n"
-        f"<b>Description:</b> {ui.esc(str(user.get('description', 'N/A')))}\n"
-        f"<b>Birth Year:</b> {ui.esc(str(user.get('birthYear', 'N/A')))}\n"
-        f"<b>Nationality Code:</b> {ui.esc(str(user.get('nationalityCode', 'N/A')))}\n"
-        f"<b>Platform:</b> {ui.esc(str(user.get('platform', 'N/A')))}\n"
-        f"<b>Profile Score:</b> {ui.esc(str(user.get('profileScore', 'N/A')))}\n"
-        f"<b>Distance:</b> {ui.esc(str(user.get('distance', 'N/A')))} km\n"
-        f"<b>Language Codes:</b> {ui.esc(', '.join(user.get('languageCodes', [])))}\n"
-        f"<b>Last Active:</b> {last_active}\n"
-        f"Photos: {photos}"
-    )
-    if "email" in user:
-        card += f"\n<b>Email:</b> <code>{ui.esc(user['email'])}</code>"
-    if "password" in user:
-        card += f"\n<b>Password:</b> <code>{ui.esc(user['password'])}</code>"
-    if "token" in user:
-        card += f"\n<b>Token:</b> <code>{ui.esc(user['token'])}</code>"
-    return card
-
 SIGNUP_MENU = InlineKeyboardMarkup(inline_keyboard=[
     [
         InlineKeyboardButton(text="Sign Up", callback_data="signup_go"),
@@ -62,6 +35,27 @@ RESEND_EMAIL_BUTTON = InlineKeyboardMarkup(inline_keyboard=[
 ])
 
 user_signup_states = {}
+
+MENU_TEXT = ui.panel("Sign up / Sign in", "choose an option")
+DEVICE_VERIFY_TEXT = ui.warning(
+    "Device verification required",
+    "Approve the sign-in notification in the Meeff app on your phone, then tap Verify.",
+)
+ACCOUNT_CREATED_TEXT = ui.success("Account created", "Verify your email address, then tap Verify.")
+PHOTO_LIMIT = 6
+
+
+def ask_signup(step: str, text: str) -> str:
+    return ui.prompt("Sign up", step, text)
+
+
+def ask_signin(step: str, text: str) -> str:
+    return ui.prompt("Sign in", step, text)
+
+
+def email_not_verified_text(sent: bool = False) -> str:
+    lead = "We sent you a verification email. " if sent else ""
+    return ui.warning("Email not verified", f"{lead}Open the link in your inbox, then tap Verify.")
 
 DEFAULT_PHOTOS = (
     "https://meeffus.s3.amazonaws.com/profile/2025/06/16/20250616052423006_profile-1.0-bd262b27-1916-4bd3-9f1d-0e7fdba35268.jpg|"
@@ -108,29 +102,29 @@ async def signup_callback_handler(callback: CallbackQuery):
         state["stage"] = "ask_email"
         state["device_info"] = random_device_info()
         user_signup_states[user_id] = state
-        await callback.message.edit_text("Enter your email for registration:", reply_markup=BACK_TO_SIGNUP)
+        await callback.message.edit_text(ask_signup("Email", "Enter the email address for the new account."), reply_markup=BACK_TO_SIGNUP)
         await callback.answer()
         return True
     if callback.data == "signup_menu":
         state["stage"] = "menu"
-        await callback.message.edit_text("Choose an option:", reply_markup=SIGNUP_MENU)
+        await callback.message.edit_text(MENU_TEXT, reply_markup=SIGNUP_MENU)
         await callback.answer()
         return True
     if callback.data == "signin_go":
         state["stage"] = "signin_email"
         state["device_info"] = random_device_info()
         user_signup_states[user_id] = state
-        await callback.message.edit_text("Enter your email to sign in:", reply_markup=BACK_TO_SIGNUP)
+        await callback.message.edit_text(ask_signin("Email", "Enter your account email address."), reply_markup=BACK_TO_SIGNUP)
         await callback.answer()
         return True
     if callback.data == "signup_verify":
         creds = state.get("creds")
         if not creds:
-            await callback.answer("No signup info. Please sign up again.", show_alert=True)
+            await callback.answer("No sign-up in progress. Start again.", show_alert=True)
             state["stage"] = "menu"
-            await callback.message.edit_text("Choose an option:", reply_markup=SIGNUP_MENU)
+            await callback.message.edit_text(MENU_TEXT, reply_markup=SIGNUP_MENU)
             return True
-        await callback.message.edit_text("Checking verification and signing in…", reply_markup=None)
+        await callback.message.edit_text(ui.working("Checking verification"), reply_markup=None)
 
         login_result = await try_signin(
             creds['email'], creds['password'],
@@ -140,69 +134,64 @@ async def signup_callback_handler(callback: CallbackQuery):
         if login_result.get("accessToken") and login_result.get("errorCode") not in ("EmailVerificationRequired", "NotVerified"):
             await store_token_and_show_card(callback.message, login_result, creds, device_info=state.get("device_info"))
         elif login_result.get("errorCode") == "SecuredPendingDevice":
-            await callback.message.edit_text(
-                "Device verification required.\n\n"
-                "Check your mobile device for a verification notification and verify it there.\n\n"
-                "Once verified on your mobile, click 'Verify' again to complete login.",
-                reply_markup=VERIFY_BUTTON
-            )
+            await callback.message.edit_text(DEVICE_VERIFY_TEXT, reply_markup=VERIFY_BUTTON)
         elif login_result.get("errorCode") in ("NotVerified", "EmailVerificationRequired"):
 
             if login_result.get("accessToken"):
                 state["pending_access_token"] = login_result["accessToken"]
-            await callback.message.edit_text(
-                "Email not verified. Please check your inbox and click the link, then try Verify again.\n"
-                "Or click the button below to resend the verification email.",
-                reply_markup=RESEND_EMAIL_BUTTON
-            )
+            await callback.message.edit_text(email_not_verified_text(), reply_markup=RESEND_EMAIL_BUTTON)
         else:
-            await callback.message.edit_text(f"Login failed: {login_result.get('errorMessage', 'Unknown error')}", reply_markup=SIGNUP_MENU)
+            await callback.message.edit_text(ui.failure("Sign in failed", ui.api_error(login_result)), reply_markup=SIGNUP_MENU)
         return True
     if callback.data == "resend_email_verification":
         creds = state.get("creds")
         if not creds or not creds.get("email") or not creds.get("password"):
-            await callback.answer("No signup info. Please sign up again.", show_alert=True)
+            await callback.answer("No sign-up in progress. Start again.", show_alert=True)
             return True
         login_result = await try_signin(creds['email'], creds['password'], state.get("device_info"), access_token=state.get("pending_access_token"))
         access_token = login_result.get("accessToken")
         if not access_token:
-            await callback.answer("Token not available. Try signing up again.", show_alert=True)
+            await callback.answer("Could not sign in to resend the email. Start again.", show_alert=True)
             return True
         resend_result = await resend_verification_email(access_token)
         if (resend_result.get("errorCode") == "" or resend_result.get("errorCode") is None):
             await callback.message.edit_text(
-                "Verification email resent. Please check your inbox and verify your email.",
-                reply_markup=VERIFY_BUTTON
+                ui.success("Verification email sent", "Open the link in your inbox, then tap Verify."),
+                reply_markup=VERIFY_BUTTON,
             )
         else:
             await callback.message.edit_text(
-                f"Resend failed: {resend_result.get('errorMessage', 'Unknown error')}",
-                reply_markup=RESEND_EMAIL_BUTTON
+                ui.failure("Couldn't resend the email", ui.api_error(resend_result)),
+                reply_markup=RESEND_EMAIL_BUTTON,
             )
         await callback.answer()
         return True
     if callback.data == "signup_photos_done":
         state["stage"] = "signup_submit"
-        processing_msg = await callback.message.edit_text("Registering your account…", reply_markup=None)
-        signup_result = await try_signup(state)
-        if signup_result.get("user", {}).get("_id"):
-            state["creds"] = {
-                "email": state["email"],
-                "password": state["password"],
-                "name": state["name"],
-            }
-            state["stage"] = "await_verify"
-
-            initial_login = await try_signin(state["email"], state["password"], state.get("device_info"))
-            if initial_login.get("accessToken"):
-                state["pending_access_token"] = initial_login["accessToken"]
-            await processing_msg.edit_text("Account created. Please verify your email, then click the button below.", reply_markup=VERIFY_BUTTON)
-        else:
-            err = signup_result.get("errorMessage", "Registration failed.")
-            state["stage"] = "menu"
-            await processing_msg.edit_text(f"Signup failed: {err}", reply_markup=SIGNUP_MENU)
+        processing_msg = await callback.message.edit_text(ui.working("Creating your account"), reply_markup=None)
+        await submit_signup(state, processing_msg)
         return True
     return False
+
+async def submit_signup(state: dict, processing_msg) -> None:
+    signup_result = await try_signup(state)
+    if signup_result.get("user", {}).get("_id"):
+        state["creds"] = {
+            "email": state["email"],
+            "password": state["password"],
+            "name": state["name"],
+        }
+        state["stage"] = "await_verify"
+        initial_login = await try_signin(state["email"], state["password"], state.get("device_info"))
+        if initial_login.get("accessToken"):
+            state["pending_access_token"] = initial_login["accessToken"]
+        await processing_msg.edit_text(ACCOUNT_CREATED_TEXT, reply_markup=VERIFY_BUTTON)
+    else:
+        state["stage"] = "menu"
+        await processing_msg.edit_text(
+            ui.failure("Registration failed", ui.api_error(signup_result)), reply_markup=SIGNUP_MENU
+        )
+
 
 async def signup_message_handler(message: Message):
     user_id = message.from_user.id
@@ -217,52 +206,57 @@ async def signup_message_handler(message: Message):
         email = message.text.strip()
         ok, msg = await check_email_exists(email)
         if not ok:
-            await message.answer(f"{msg}", reply_markup=BACK_TO_SIGNUP)
+            await message.answer(ui.warning("Email unavailable", ui.esc(msg)), reply_markup=BACK_TO_SIGNUP)
             return True
         state["stage"] = "ask_password"
         state["email"] = email
-        await message.answer("Enter a password for your account:", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signup("Password", "Choose a password for the account."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "ask_password":
         state["stage"] = "ask_name"
         state["password"] = message.text.strip()
-        await message.answer("Enter your display name:", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signup("Name", "Enter the display name."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "ask_name":
         state["stage"] = "ask_gender"
         state["name"] = message.text.strip()
-        await message.answer("Enter your gender (M/F):", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signup("Gender", "Enter <code>M</code> or <code>F</code>."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "ask_gender":
         gender = message.text.strip().upper()
         if gender not in ("M", "F"):
-            await message.answer("Please enter M or F for gender:")
+            await message.answer(ui.warning("Invalid gender", "Enter <code>M</code> or <code>F</code>."), reply_markup=BACK_TO_SIGNUP)
             return True
         state["stage"] = "ask_signup_country"
         state["gender"] = gender
-        await message.answer("Enter your signup country code (e.g. US, RU, UK):", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signup("Country", "Enter the 2–3 letter country code, for example <code>US</code>."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "ask_signup_country":
         signup_country = message.text.strip().upper()
         if not (2 <= len(signup_country) <= 3):
-            await message.answer("Enter a valid 2- or 3-letter country code (e.g. US, RU, UK):", reply_markup=BACK_TO_SIGNUP)
+            await message.answer(ui.warning("Invalid country code", "Enter 2–3 letters, for example <code>US</code>."), reply_markup=BACK_TO_SIGNUP)
             return True
         state["signup_country"] = signup_country
         state["stage"] = "ask_desc"
-        await message.answer("Enter your profile description:", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signup("Description", "Enter the profile description."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "ask_desc":
         state["stage"] = "ask_photos"
         state["desc"] = message.text.strip()
         state["photos"] = []
         await message.answer(
-            "Now send up to 6 profile pictures one by one. Send each as a photo (not file). "
-            "When done, click 'Done' or send /done.", reply_markup=DONE_PHOTOS)
+            ask_signup(
+                "Photos",
+                f"Send up to {PHOTO_LIMIT} profile photos, one at a time, as photos (not files).\n"
+                "Tap Done or send /done when finished.",
+            ),
+            reply_markup=DONE_PHOTOS,
+        )
         return True
     if state.get("stage") == "ask_photos":
         if message.content_type == "photo":
-            if len(state["photos"]) >= 6:
-                await message.answer("You have already sent 6 photos. Click Done to finish or /done.")
+            if len(state["photos"]) >= PHOTO_LIMIT:
+                await message.answer(ui.info("Photo limit reached", "Tap Done or send /done to continue."))
                 return True
             photo = message.photo[-1]
             file = await message.bot.get_file(photo.file_id)
@@ -273,46 +267,31 @@ async def signup_message_handler(message: Message):
             img_url = await meeff_upload_image(img_bytes)
             if img_url:
                 state["photos"].append(img_url)
-                await message.answer(f"Photo uploaded ({len(state['photos'])}/6).")
+                await message.answer(ui.success(f"Photo {len(state['photos'])}/{PHOTO_LIMIT} uploaded"))
             else:
-                await message.answer("Photo upload failed. Please try again.")
-            if len(state["photos"]) == 6:
-                await message.answer("You've uploaded 6 photos. Click Done to finish or /done.", reply_markup=DONE_PHOTOS)
+                await message.answer(ui.failure("Photo upload failed", "Try sending it again."))
+            if len(state["photos"]) == PHOTO_LIMIT:
+                await message.answer(ui.info("Photo limit reached", "Tap Done or send /done to continue."), reply_markup=DONE_PHOTOS)
             return True
         elif message.text and message.text.strip().lower() == "/done":
             state["stage"] = "signup_submit"
-            processing_msg = await message.answer("Registering your account…", reply_markup=None)
-            signup_result = await try_signup(state)
-            if signup_result.get("user", {}).get("_id"):
-                state["creds"] = {
-                    "email": state["email"],
-                    "password": state["password"],
-                    "name": state["name"],
-                }
-                state["stage"] = "await_verify"
-                initial_login = await try_signin(state["email"], state["password"], state.get("device_info"))
-                if initial_login.get("accessToken"):
-                    state["pending_access_token"] = initial_login["accessToken"]
-                await processing_msg.edit_text("Account created. Please verify your email, then click the button below.", reply_markup=VERIFY_BUTTON)
-            else:
-                err = signup_result.get("errorMessage", "Registration failed.")
-                state["stage"] = "menu"
-                await processing_msg.edit_text(f"Signup failed: {err}", reply_markup=SIGNUP_MENU)
+            processing_msg = await message.answer(ui.working("Creating your account"))
+            await submit_signup(state, processing_msg)
             return True
         else:
-            await message.answer("Please send a photo or click Done to finish.")
+            await message.answer(ui.warning("Photo expected", "Send a photo (not a file), or tap Done."), reply_markup=DONE_PHOTOS)
             return True
 
 
     if state.get("stage") == "signin_email":
         state["stage"] = "signin_password"
         state["signin_email"] = message.text.strip()
-        await message.answer("Enter your password:", reply_markup=BACK_TO_SIGNUP)
+        await message.answer(ask_signin("Password", "Enter your account password."), reply_markup=BACK_TO_SIGNUP)
         return True
     if state.get("stage") == "signin_password":
         email = state["signin_email"]
         password = message.text.strip()
-        processing_msg = await message.answer("Signing in…", reply_markup=None)
+        processing_msg = await message.answer(ui.working("Signing in"))
         login_result = await try_signin(email, password, state.get("device_info"))
         error_code = login_result.get("errorCode")
         access_token = login_result.get("accessToken")
@@ -333,29 +312,17 @@ async def signup_message_handler(message: Message):
             if access_token:
                 await resend_verification_email(access_token)
             state["stage"] = "await_verify"
-            await processing_msg.edit_text(
-                "⚠️ <b>Email not verified.</b>\n\n"
-                "A verification email has been sent to your inbox.\n"
-                "Please verify your email, then click the button below.",
-                reply_markup=RESEND_EMAIL_BUTTON,
-                parse_mode="HTML",
-            )
+            await processing_msg.edit_text(email_not_verified_text(sent=bool(access_token)), reply_markup=RESEND_EMAIL_BUTTON)
 
         elif error_code == "SecuredPendingDevice":
             state["creds"] = {"email": email, "password": password}
             if access_token:
                 state["pending_access_token"] = access_token
             state["stage"] = "await_verify"
-            await processing_msg.edit_text(
-                "Device verification required.\n\n"
-                "Check your mobile device for a verification notification and verify it there.\n\n"
-                "Once verified on your mobile, click 'Verify' again to complete login.",
-                reply_markup=VERIFY_BUTTON,
-            )
+            await processing_msg.edit_text(DEVICE_VERIFY_TEXT, reply_markup=VERIFY_BUTTON)
 
         else:
-            err = login_result.get("errorMessage", "Sign in failed.")
-            await processing_msg.edit_text(f"Sign in failed: {err}", reply_markup=SIGNUP_MENU)
+            await processing_msg.edit_text(ui.failure("Sign in failed", ui.api_error(login_result)), reply_markup=SIGNUP_MENU)
             state["stage"] = "menu"
         return True
 
@@ -478,7 +445,7 @@ async def verify_pending_device(access_token, pending_device_id):
                 return await resp.json(content_type=None)
     except Exception as ex:
         logger.error("Pending device verification failed: %s", ex)
-        return {"errorCode": "unknown", "errorMessage": "Verification request failed."}
+        return {"errorCode": "unknown", "errorMessage": "The verification request failed."}
 
 async def resend_verification_email(access_token):
     url = meeff.RESEND_VERIFICATION_URL
@@ -489,7 +456,7 @@ async def resend_verification_email(access_token):
             try:
                 return await resp.json(content_type=None)
             except Exception:
-                return {"errorCode": "unknown", "errorMessage": "No response."}
+                return {"errorCode": "unknown", "errorMessage": "No response from the server."}
 
 async def store_token_and_show_card(msg_obj, login_result, creds, device_info=None):
     access_token = login_result.get("accessToken")
@@ -507,13 +474,13 @@ async def store_token_and_show_card(msg_obj, login_result, creds, device_info=No
             user_data["email"] = creds.get("email")
             user_data["password"] = creds.get("password")
             user_data["token"] = access_token
-            text = format_user_with_nationality(user_data)
+            text = ui.profile_card(user_data)
             await set_info_card(user_id, access_token, text, email)
-            await msg_obj.edit_text("Account signed in and saved.\n" + text, parse_mode="HTML")
+            await msg_obj.edit_text(f"{ui.success('Account signed in and saved')}\n\n{text}")
         else:
             await msg_obj.edit_text(
-                "Account signed in, but no profile info found. Please verify your email and try again.",
-                reply_markup=RESEND_EMAIL_BUTTON
+                ui.warning("Signed in, but no profile found", "Verify your email address, then tap Verify."),
+                reply_markup=RESEND_EMAIL_BUTTON,
             )
     else:
-        await msg_obj.edit_text("Sign in failed after registration.", reply_markup=SIGNUP_MENU)
+        await msg_obj.edit_text(ui.failure("Sign in failed", "The account was created but sign-in did not complete."), reply_markup=SIGNUP_MENU)

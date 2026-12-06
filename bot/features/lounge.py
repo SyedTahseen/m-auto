@@ -75,7 +75,6 @@ async def send_lounge(token: str, messages="hi",
                     text=ui.progress_text(label, [
                         ("Lounge users", total_users), ("Messages sent", sent_count),
                     ]),
-                    parse_mode="HTML",
                 )
 
             if batch_sent == 0:
@@ -97,20 +96,15 @@ async def lounge_command_handler(message, has_valid_access, get_current_account,
         return
     parts = message.text.strip().split()
     if len(parts) < 2:
-        await message.reply("Please provide a message to send.\n" + ui.usage("lounge", "message"))
+        await message.reply(ui.message_required("lounge"))
         return
     messages = [m.strip() for m in " ".join(parts[1:]).split(",") if m.strip()]
     state = user_states[user_id]
     state["pending_lounge_message"] = messages
-    msg_lines = "\n".join(f"<b>Message:</b> {ui.esc(m)}" for m in messages)
-    await message.reply(
-        f"How would you like to send your lounge message?\n\n{msg_lines}",
-        reply_markup=ui.scope_markup("lounge"),
-        parse_mode="HTML",
-    )
+    await message.reply(ui.scope_prompt("Lounge message", messages), reply_markup=ui.scope_markup("lounge"))
 
 
-LOUNGE_FLOW = Flow("lounge", "Sending messages…", "Messages sent", "send the lounge message", "Lounge message", "pending_lounge_message")
+LOUNGE_FLOW = Flow("lounge", "Sending messages", "Messages sent", "send the lounge message", "Lounge message", "pending_lounge_message")
 
 
 async def handle_lounge_callback(

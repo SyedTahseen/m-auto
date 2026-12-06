@@ -19,6 +19,7 @@ BTN_CURRENT = "Current Account"
 BTN_ALL = "All Accounts"
 BTN_CONFIRM = "Confirm"
 BTN_CANCEL = "Cancel"
+BTN_CLOSE = "Close"
 BTN_BACK = "Back"
 BTN_DONE = "Done"
 BTN_STOP = "Stop Requests"
@@ -54,49 +55,138 @@ def stop_markup(callback_data: str) -> InlineKeyboardMarkup:
     return keyboard([button(BTN_STOP, callback_data)])
 
 
-NOT_AUTHORIZED = "You are not authorized to use this bot."
-ADMINS_ONLY = "Admins only."
-NO_ACCOUNTS = "No accounts found. Please add an account first."
-NO_ACTIVE_ACCOUNT = "No active account found. Please select one in Tools → Accounts first."
-INVALID_ACCOUNT = "Invalid account."
-PROCESSING = "Processing…"
-CANCELLED = "Cancelled."
-NOTHING_TO_CONFIRM = "Nothing to confirm."
-ALREADY_RUNNING = "Another process is already running."
-NOT_RUNNING = "Nothing is running."
-STOPPING = "Stopping…"
-STOPPED = "Stopped."
-WELCOME = "Welcome! Choose an action below."
-TAP_STOP = "Processing… tap Stop to interrupt."
-
-NO_LOCATION = (
-    "⚠️ <b>No location set.</b>\n\n"
-    "Send <code>/location &lt;lat&gt; &lt;lng&gt;</code> to continue, "
-    "for example <code>/location 41.0095 -73.8628</code>.\n"
-    "Or paste your Explore URL in chat if it contains your location."
-)
-
-QUOTA_REACHED = "⏳ Daily request quota reached. Please wait until tomorrow."
-NO_MORE_USERS = "✅ No more users available right now."
+ICONS = {"success": "✅", "error": "❌", "warning": "⚠️", "info": "ℹ️", "wait": "⏳"}
 
 
-def account_logged_out(name: str) -> str:
-    return (
-        "⚠️ <b>Account logged out.</b>\n\n"
-        f"<b>{esc(name)}</b> session has expired. Please re-login and update the token."
-    )
+def notice(kind: str, title: str, detail: str = "") -> str:
+    head = f"{ICONS[kind]} <b>{esc(title)}</b>"
+    return f"{head}\n\n{detail}" if detail else head
+
+
+def success(title: str, detail: str = "") -> str:
+    return notice("success", title, detail)
+
+
+def failure(title: str, detail: str = "") -> str:
+    return notice("error", title, detail)
+
+
+def warning(title: str, detail: str = "") -> str:
+    return notice("warning", title, detail)
+
+
+def info(title: str, detail: str = "") -> str:
+    return notice("info", title, detail)
+
+
+def working(text: str) -> str:
+    return f"{ICONS['wait']} <b>{esc(text)}…</b>"
 
 
 def panel(title: str, prompt: str = "choose an option") -> str:
     return f"<b>{esc(title)}</b> — {prompt}:"
 
 
+def prompt(flow: str, step: str, text: str, hint: str = "") -> str:
+    body = f"<b>{esc(flow)}</b> · {esc(step)}\n\n{text}"
+    return f"{body}\n\n<i>{hint}</i>" if hint else body
+
+
+def badge(enabled: bool) -> str:
+    return "🟢 ON" if enabled else "🔴 OFF"
+
+
+def status_panel(title: str, rows: list[str], note: str = "", enabled: bool | None = None) -> str:
+    head = f"<b>{esc(title)}</b>" + (f"  {badge(enabled)}" if enabled is not None else "")
+    parts = [head]
+    if rows:
+        parts.append("\n".join(rows))
+    if note:
+        parts.append(hint(note))
+    return "\n\n".join(parts)
+
+
+def hint(text: str) -> str:
+    return f"<i>{text}</i>"
+
+
+def kv(label: str, value, *, code: bool = False) -> str:
+    shown = f"<code>{esc(value)}</code>" if code else esc(value)
+    return f"<b>{esc(label)}:</b> {shown}"
+
+
+def cmd(command: str, *args: str) -> str:
+    parts = [f"/{command}", *(f"<{a}>" for a in args)]
+    return f"<code>{esc(' '.join(parts))}</code>"
+
+
 def usage(command: str, *args: str) -> str:
-    return "Usage: /" + " ".join([command, *(f"<{a}>" for a in args)])
+    return f"<b>Usage:</b> {cmd(command, *args)}"
+
+
+def api_error(data, default: str = "Something went wrong.") -> str:
+    message = data.get("errorMessage") if isinstance(data, dict) else None
+    return esc(message or default)
+
+
+def message_required(command: str) -> str:
+    return warning(
+        "Message required",
+        f"{usage(command, 'message')}\n{hint('Separate several messages with commas.')}",
+    )
+
+
+def scope_prompt(title: str, messages: list[str] | None = None) -> str:
+    text = panel(title, "choose accounts")
+    if messages:
+        text += "\n\n" + "\n".join(kv("Message", m) for m in messages)
+    return text
 
 
 def cancelled(what: str) -> str:
     return f"{what} cancelled."
+
+
+def tag(text: str) -> str:
+    return f" <b>({text})</b>"
+
+
+TAG_QUOTA = "⏳ Quota reached"
+TAG_NO_MORE = "✅ No more users"
+TAG_LOGGED_OUT = "🔒 Logged out"
+
+NOT_AUTHORIZED = "You are not authorized to use this bot."
+ADMINS_ONLY = "This action is for admins only."
+NO_ACCOUNTS = "No accounts found. Add an account first."
+NO_ACTIVE_ACCOUNT = "No active account. Select one in Tools → Accounts."
+INVALID_ACCOUNT = "Invalid account."
+PROCESSING = "Processing…"
+CANCELLED = "Cancelled."
+NOTHING_TO_CONFIRM = "Nothing to confirm."
+STALE_SELECTION = "This selection is no longer valid."
+ALREADY_RUNNING = "A task is already running."
+NOT_RUNNING = "Nothing is running."
+STOPPING = "Stopping…"
+STOPPED = "Stopped."
+WELCOME = panel("Main menu", "choose an action")
+TAP_STOP = "Tap Stop to interrupt."
+
+NO_LOCATION = warning(
+    "No location set",
+    f"Send {cmd('location', 'lat', 'lng')} to continue, for example "
+    "<code>/location 41.0095 -73.8628</code>.\n"
+    "You can also paste an Explore URL that contains your location.",
+)
+QUOTA_REACHED = warning("Daily quota reached", "Try again tomorrow.")
+NO_MORE_USERS = info("No more users", "Nothing is available right now. Try again later.")
+
+
+def account_logged_out(name: str) -> str:
+    return warning("Account logged out", f"<b>{esc(name)}</b> has an expired session. Sign in again and update the token.")
+
+
+def default_account_name(index: int) -> str:
+    return f"Account {index + 1}"
 
 
 def account_status(name: str, text: str) -> str:
@@ -109,22 +199,26 @@ def accounts_line(names) -> str:
 
 def confirm_all_text(action: str, names) -> str:
     return (
-        f"You chose to {action} for all accounts:\n"
+        f"<b>Confirm</b> — {esc(action)} on all accounts\n\n"
         f"{accounts_line(names)}\n\n"
-        "Press Confirm to proceed."
+        "Tap Confirm to proceed."
     )
 
 
 def multi_summary(total_accounts: int, headline: str, per_account) -> str:
     return (
-        f"<b>Total Accounts:</b> {total_accounts}\n"
+        f"<b>Total accounts:</b> {total_accounts}\n"
         f"{headline}\n"
         f"({' | '.join(str(x) for x in per_account)})"
     )
 
 
-def status_header(label: str, account: str | None = None) -> str:
-    head = f"<b>[ {esc(label)} ]</b>"
+STATE_ICONS = {"running": "▶️", "done": "✅", "stopped": "⏹"}
+
+
+def status_header(state: str, account: str | None = None) -> str:
+    key = state.lower()
+    head = f"{STATE_ICONS.get(key, '•')} <b>{esc(key.capitalize())}</b>"
     return f"{head} — {esc(account)}" if account else head
 
 
@@ -141,9 +235,43 @@ def progress_text(label: str | None, items: list[tuple[str, object]]) -> str:
     return f"<b>Account:</b> {esc(label)}\n{body}" if label else body
 
 
+def profile_card(user: dict) -> str:
+    def value(key: str) -> str:
+        raw = user.get(key)
+        return "—" if raw in (None, "") else str(raw)
+
+    height = value("height")
+    if "|" in height:
+        number, unit = height.split("|", 1)
+        height = f"{number.strip()} {unit.strip()}"
+    distance = f"{value('distance')} km" if user.get("distance") not in (None, "") else "—"
+    languages = ", ".join(user.get("languageCodes") or []) or "—"
+    photos = " · ".join(
+        f"<a href='{esc(url)}'>Photo {i}</a>" for i, url in enumerate(user.get("photoUrls") or [], 1)
+    ) or "—"
+    lines = [
+        kv("Name", value("name")),
+        kv("ID", value("_id"), code=True),
+        kv("Nationality", value("nationalityCode")),
+        kv("Height", height),
+        kv("Description", value("description")),
+        kv("Birth year", value("birthYear")),
+        kv("Platform", value("platform")),
+        kv("Profile score", value("profileScore")),
+        kv("Distance", distance),
+        kv("Languages", languages),
+        f"<b>Last active:</b> {time_ago(user.get('recentAt'))}",
+        f"<b>Photos:</b> {photos}",
+    ]
+    for key, label in (("email", "Email"), ("password", "Password"), ("token", "Token")):
+        if key in user:
+            lines.append(kv(label, user[key], code=True))
+    return "\n".join(lines)
+
+
 def time_ago(dt_str: str | None) -> str:
     if not dt_str:
-        return "N/A"
+        return "—"
     try:
         diff = datetime.now(timezone.utc) - dateutil_parser.isoparse(dt_str)
         minutes = int(diff.total_seconds() // 60)
@@ -154,16 +282,16 @@ def time_ago(dt_str: str | None) -> str:
         hours = minutes // 60
         if hours < 24:
             return f"{hours} hr ago"
-        return f"{hours // 24} day(s) ago"
+        return f"{hours // 24} d ago"
     except Exception:
         return "unknown"
 
 
-async def safe_edit(bot, chat_id, message_id, text, reply_markup=None, parse_mode="HTML") -> None:
+async def safe_edit(bot, chat_id, message_id, text, reply_markup=None) -> None:
     try:
         await bot.edit_message_text(
             chat_id=chat_id, message_id=message_id, text=text,
-            reply_markup=reply_markup, parse_mode=parse_mode,
+            reply_markup=reply_markup,
         )
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):

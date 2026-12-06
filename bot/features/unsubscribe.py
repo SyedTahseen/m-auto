@@ -6,7 +6,7 @@ import aiohttp
 
 from bot import ui
 from bot.flow import Flow, handle_scope_callback
-from bot.features.chatroom import fetch_chatrooms
+from bot.features.chatroom import iter_chatroom_pages
 from bot.core import meeff
 from bot.core import net
 
@@ -27,14 +27,9 @@ async def _unsubscribe_chatroom(session: aiohttp.ClientSession, token: str,
 async def unsubscribe_everyone(token: str, status_message=None,
                                bot=None, chat_id=None, label: str | None = None) -> int:
     total_unsubscribed = 0
-    from_date: str | None = None
 
     async with net.new_session(limit=30) as session:
-        while True:
-            rooms, next_from_date = await fetch_chatrooms(session, token, from_date)
-            if not rooms:
-                logger.info("No more chatrooms found.")
-                break
+        async for rooms in iter_chatroom_pages(session, token):
             await asyncio.gather(*[
                 _unsubscribe_chatroom(session, token, room["_id"])
                 for room in rooms
@@ -47,13 +42,9 @@ async def unsubscribe_everyone(token: str, status_message=None,
                     chat_id=chat_id,
                     message_id=status_message.message_id,
                     text=ui.progress_text(label, [("Unsubscribed", total_unsubscribed)]),
-                    parse_mode="HTML",
                 )
 
             logger.info("Unsubscribed %s chatrooms.", len(rooms))
-            if not next_from_date:
-                break
-            from_date = next_from_date
 
     logger.info("Finished unsubscribing. Total: %s", total_unsubscribed)
     if bot and chat_id and status_message:
@@ -62,7 +53,6 @@ async def unsubscribe_everyone(token: str, status_message=None,
             chat_id=chat_id,
             message_id=status_message.message_id,
             text=ui.progress_text(label, [("Unsubscribed", total_unsubscribed)]),
-            parse_mode="HTML",
         )
     return total_unsubscribed
 
@@ -81,11 +71,10 @@ async def unsubscribe_command_handler(message, has_valid_access, get_current_acc
     if not token:
         await message.reply(ui.NO_ACTIVE_ACCOUNT)
         return
-    await message.reply("How would you like to unsubscribe from chatrooms?",
-                        reply_markup=ui.scope_markup("unsubscribe"))
+    await message.reply(ui.scope_prompt("Unsubscribe from chatrooms"), reply_markup=ui.scope_markup("unsubscribe"))
 
 
-UNSUBSCRIBE_FLOW = Flow("unsubscribe", "Unsubscribing…", "Unsubscribed", "unsubscribe from all chatrooms", "Unsubscribe")
+UNSUBSCRIBE_FLOW = Flow("unsubscribe", "Unsubscribing", "Unsubscribed", "unsubscribe from all chatrooms", "Unsubscribe")
 
 
 async def handle_unsubscribe_callback(

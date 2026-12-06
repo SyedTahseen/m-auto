@@ -10,7 +10,7 @@ from bot import ui
 from bot.core import meeff
 from bot.features.blocklist import add_to_temporary_blocklist, is_blocklist_active, is_user_blocked
 from bot.core.db import get_explore_location
-from bot.features.requests import CardBuffer, UPDATE_INTERVAL, format_duration, format_user
+from bot.features.requests import CardBuffer, UPDATE_INTERVAL, format_duration
 from bot.core import net
 
 logger = logging.getLogger(__name__)
@@ -45,8 +45,8 @@ ALL_COUNTRIES_STOP_MARKUP = ui.stop_markup("stop")
 def _format_progress(account_name: str, country_code: str,
                      added: int, countries_processed: int) -> str:
     return (
-        f"{ui.status_header('RUNNING', account_name)}\n"
-        f"Country: {country_code}\n"
+        f"{ui.status_header('running', account_name)}\n"
+        f"{ui.kv('Country', country_code)}\n"
         f"{ui.tree([('Sent', added), ('Countries', countries_processed)])}\n\n"
         f"{ui.TAP_STOP}"
     )
@@ -55,8 +55,8 @@ def _format_progress(account_name: str, country_code: str,
 def _format_result(account_name: str, total_added: int, countries_processed: int,
                    start: datetime, end: datetime,
                    like_exceeded: bool = False, stopped_by_user: bool = False) -> str:
-    status = ui.status_header("STOPPED" if stopped_by_user else "DONE", account_name)
-    extra = f"\n<b>{ui.QUOTA_REACHED}</b>" if like_exceeded else ""
+    status = ui.status_header("stopped" if stopped_by_user else "done", account_name)
+    extra = f"\n{ui.TAG_QUOTA}" if like_exceeded else ""
     return (
         f"{status}{extra}\n"
         f"{ui.tree([('Sent', total_added), ('Countries', countries_processed), ('Time', format_duration(start, end))])}"
@@ -172,7 +172,7 @@ async def run_all_countries_token(user_id, state: dict, bot,
                         _format_progress(account_name, country_code, requests_sent, countries_processed),
                         ALL_COUNTRIES_STOP_MARKUP,
                     )
-                cards.add(format_user(user))
+                cards.add(ui.profile_card(user))
                 await cards.flush()
                 await asyncio.sleep(1)
 
@@ -212,9 +212,8 @@ async def handle_all_countries_callback(
 
     if data == "all_countries":
         await callback_query.message.edit_text(
-            ui.panel("All Countries", "choose which accounts to run"),
+            ui.scope_prompt("All Countries"),
             reply_markup=ALL_COUNTRIES_CHOICE_MARKUP,
-            parse_mode="HTML",
         )
         await callback_query.answer()
         return True
@@ -226,9 +225,8 @@ async def handle_all_countries_callback(
             await callback_query.answer()
             return True
         await callback_query.message.edit_text(
-            ui.confirm_all_text("run All Countries", [t.get("name", f"Account {i+1}") for i, t in enumerate(tokens)]),
+            ui.confirm_all_text("run All Countries", [t.get("name", ui.default_account_name(i)) for i, t in enumerate(tokens)]),
             reply_markup=ALL_COUNTRIES_ALL_CONFIRM_MARKUP,
-            parse_mode="HTML",
         )
         state["pending_allcountries_all"] = True
         await callback_query.answer()
@@ -249,12 +247,12 @@ async def handle_all_countries_callback(
         total_requests = 0
         like_limit_exceeded = False
         for idx, token_info in enumerate(tokens):
-            account_name = token_info.get("name", f"Account {idx + 1}")
+            account_name = token_info.get("name", ui.default_account_name(idx))
             token = token_info["token"]
             state.update({"running": True, "finalized": False})
             await callback_query.message.edit_text(
-                ui.account_status(account_name, f"Starting All Countries… ({idx + 1}/{len(tokens)})"),
-                reply_markup=ALL_COUNTRIES_STOP_MARKUP, parse_mode="HTML",
+                ui.account_status(account_name, ui.working(f"Starting All Countries ({idx + 1}/{len(tokens)})")),
+                reply_markup=ALL_COUNTRIES_STOP_MARKUP,
             )
             state["status_message_id"] = callback_query.message.message_id
             state["pinned_message_id"] = callback_query.message.message_id
@@ -280,12 +278,12 @@ async def handle_all_countries_callback(
 
         summary = ui.multi_summary(
             len(per_account_sent),
-            f"Countries: {total_countries}\nRequests sent: {total_requests}",
+            f"{ui.kv('Countries', total_countries)}\n{ui.kv('Requests sent', total_requests)}",
             per_account_sent,
         )
         if like_limit_exceeded:
-            summary += f"\n{ui.QUOTA_REACHED}"
-        await callback_query.message.edit_text(summary, reply_markup=start_markup, parse_mode="HTML")
+            summary += f"\n{ui.TAG_QUOTA}"
+        await callback_query.message.edit_text(summary, reply_markup=start_markup)
         await callback_query.answer()
         state.pop("pending_allcountries_all", None)
         return True
@@ -309,8 +307,8 @@ async def handle_all_countries_callback(
         )
         state.update({"running": True, "finalized": False})
         await callback_query.message.edit_text(
-            ui.account_status(account_name, "Starting All Countries…"),
-            reply_markup=ALL_COUNTRIES_STOP_MARKUP, parse_mode="HTML",
+            ui.account_status(account_name, ui.working("Starting All Countries")),
+            reply_markup=ALL_COUNTRIES_STOP_MARKUP,
         )
         state["status_message_id"] = callback_query.message.message_id
         state["pinned_message_id"] = callback_query.message.message_id

@@ -29,7 +29,24 @@ async def fetch_chatrooms(session: aiohttp.ClientSession, token: str,
                 logger.error("Failed to fetch more chatrooms: %s", resp.status)
                 return [], None
             data = await resp.json(content_type=None)
-    return data.get("rooms", []), data.get("next")
+    rooms = data.get("rooms") or []
+    cursor = rooms[-1].get("lastModified") if rooms else None
+    return rooms, cursor
+
+
+async def iter_chatroom_pages(session: aiohttp.ClientSession, token: str):
+    seen: set[str] = set()
+    from_date: str | None = None
+    while True:
+        rooms, cursor = await fetch_chatrooms(session, token, from_date)
+        fresh = [room for room in rooms if room["_id"] not in seen]
+        if not fresh:
+            return
+        seen.update(room["_id"] for room in fresh)
+        yield fresh
+        if not cursor or cursor == from_date:
+            return
+        from_date = cursor
 
 
 async def send_chat_message(session: aiohttp.ClientSession, token: str,
@@ -60,14 +77,9 @@ async def send_message_to_everyone(token: str, messages,
 
     sent_count = 0
     total_chatrooms = 0
-    from_date: str | None = None
 
     async with net.new_session(limit=30) as session:
-        while True:
-            rooms, next_from_date = await fetch_chatrooms(session, token, from_date)
-            if not rooms:
-                logger.info("No more chatrooms found.")
-                break
+        async for rooms in iter_chatroom_pages(session, token):
             total_chatrooms += len(rooms)
             results = await asyncio.gather(*[
                 _handle_chatroom(session, token, room, messages)
@@ -83,13 +95,9 @@ async def send_message_to_everyone(token: str, messages,
                     text=ui.progress_text(label, [
                         ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
                     ]),
-                    parse_mode="HTML",
                 )
 
             logger.info("Sent messages to %s chatrooms.", len(rooms))
-            if not next_from_date:
-                break
-            from_date = next_from_date
 
     logger.info("Finished chatroom send. Total: %s, sent: %s", total_chatrooms, sent_count)
     if bot and chat_id and status_message:
@@ -100,7 +108,6 @@ async def send_message_to_everyone(token: str, messages,
             text=ui.progress_text(label, [
                 ("Chatrooms", total_chatrooms), ("Messages sent", sent_count),
             ]),
-            parse_mode="HTML",
         )
     return sent_count
 
@@ -120,20 +127,15 @@ async def chatroom_command_handler(message, has_valid_access, get_current_accoun
         return
     parts = message.text.strip().split()
     if len(parts) < 2:
-        await message.reply("Please provide a message to send.\n" + ui.usage("chatroom", "message"))
+        await message.reply(ui.message_required("chatroom"))
         return
     messages = [m.strip() for m in " ".join(parts[1:]).split(",") if m.strip()]
     state = user_states[user_id]
     state["pending_chatroom_message"] = messages
-    msg_lines = "\n".join(f"<b>Message:</b> {ui.esc(m)}" for m in messages)
-    await message.reply(
-        f"How would you like to send your chatroom message?\n\n{msg_lines}",
-        reply_markup=ui.scope_markup("chatroom"),
-        parse_mode="HTML",
-    )
+    await message.reply(ui.scope_prompt("Chatroom message", messages), reply_markup=ui.scope_markup("chatroom"))
 
 
-CHATROOM_FLOW = Flow("chatroom", "Sending messages…", "Messages sent", "send the chatroom message", "Chatroom message", "pending_chatroom_message")
+CHATROOM_FLOW = Flow("chatroom", "Sending messages", "Messages sent", "send the chatroom message", "Chatroom message", "pending_chatroom_message")
 
 
 async def handle_chatroom_callback(

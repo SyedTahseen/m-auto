@@ -84,24 +84,22 @@ def _format_status(doc: dict) -> str:
     enabled = doc.get("enabled", True)
     mode = doc.get("mode", "exclude")
     codes = doc.get("codes", [])
-    mode_word = "INCLUDE (add only these)" if mode == "include" else "EXCLUDE (skip these)"
-    code_list = ", ".join(codes) if codes else "_(none)_"
-    return "\n".join([
-        f"<b>Country Filter</b>  [{'ON' if enabled else 'OFF'}]",
-        f"<b>Mode:</b> {mode_word}",
-        f"<b>Countries ({len(codes)}):</b> {ui.esc(code_list)}",
-        "",
-        "Use <code>/countries PK US GB</code> to add/remove countries.",
-    ])
+    mode_word = "Include — only these countries" if mode == "include" else "Exclude — skip these countries"
+    return ui.status_panel(
+        "Country filter",
+        [ui.kv("Mode", mode_word), ui.kv(f"Countries ({len(codes)})", ", ".join(codes) if codes else "none")],
+        "Add or remove countries with /countries PK US GB.",
+        enabled=enabled,
+    )
 
 
 def _format_toggle_result(added: list, removed: list) -> str:
     lines = []
     if added:
-        lines.append(f"Added: {', '.join(added)}")
+        lines.append(ui.kv("Added", ", ".join(added)))
     if removed:
-        lines.append(f"Removed: {', '.join(removed)}")
-    return "\n".join(lines) if lines else "No changes made."
+        lines.append(ui.kv("Removed", ", ".join(removed)))
+    return "\n".join(lines) if lines else ui.info("No changes made")
 
 
 async def countries_command_handler(message: types.Message) -> None:
@@ -114,7 +112,6 @@ async def countries_command_handler(message: types.Message) -> None:
         await message.answer(
             _format_status(doc),
             reply_markup=_build_keyboard(user_id, doc),
-            parse_mode="HTML",
         )
         return
 
@@ -124,7 +121,6 @@ async def countries_command_handler(message: types.Message) -> None:
     await message.answer(
         f"{result_text}\n\n{_format_status(doc)}",
         reply_markup=_build_keyboard(user_id, doc),
-        parse_mode="HTML",
     )
 
 
@@ -137,11 +133,11 @@ async def handle_countries_callback(callback_query: types.CallbackQuery) -> bool
     try:
         owner_id = int(data.split(":", 1)[1])
     except (IndexError, ValueError):
-        await callback_query.answer("Invalid data.")
+        await callback_query.answer("Invalid request.")
         return True
 
     if callback_query.from_user.id != owner_id:
-        await callback_query.answer("Not your filter.", show_alert=True)
+        await callback_query.answer("This filter belongs to another user.", show_alert=True)
         return True
 
     doc = await get_country_filter(owner_id)
@@ -149,12 +145,12 @@ async def handle_countries_callback(callback_query: types.CallbackQuery) -> bool
     if data.startswith("ctry_toggle_enabled:"):
         doc["enabled"] = not doc.get("enabled", True)
         await save_country_filter(owner_id, doc)
-        await callback_query.answer(f"Filter turned {'ON' if doc['enabled'] else 'OFF'}.")
+        await callback_query.answer(f"Filter turned {'on' if doc['enabled'] else 'off'}.")
 
     elif data.startswith("ctry_toggle_mode:"):
         doc["mode"] = "include" if doc.get("mode", "exclude") == "exclude" else "exclude"
         await save_country_filter(owner_id, doc)
-        await callback_query.answer(f"Mode set to {doc['mode'].upper()}.")
+        await callback_query.answer(f"Mode set to {doc['mode']}.")
 
     elif data.startswith("ctry_clear:"):
         doc["codes"] = []
@@ -165,7 +161,6 @@ async def handle_countries_callback(callback_query: types.CallbackQuery) -> bool
         await callback_query.message.edit_text(
             _format_status(doc),
             reply_markup=_build_keyboard(owner_id, doc),
-            parse_mode="HTML",
         )
     except Exception as e:
         if "message is not modified" not in str(e):
