@@ -35,7 +35,7 @@ from bot.features.blocklist import (
     blocklist_command, handle_blocklist_callback,
     add_to_permanent_blocklist, is_user_blocked,
 )
-from bot.features.proxy import apply_saved_proxy, handle_proxy_callback, proxy_command_handler
+from bot.features.proxy import apply_saved_proxy, handle_proxy_callback, proxy_command_handler, proxy_message_handler
 from bot.features.signup import signup_callback_handler, signup_message_handler
 from bot.features.mass import mass_command as start_mass, mass_message_handler, mass_callback_handler
 from bot.core.devices import random_device_info
@@ -480,6 +480,8 @@ async def handle_main_message(message: types.Message) -> None:
             await status_msg.edit_text(ui.failure("Restore failed", ui.esc(e)))
         return
 
+    if await proxy_message_handler(message, is_admin(user_id)):
+        return
     if await mass_message_handler(message):
         return
     if await signup_message_handler(message):

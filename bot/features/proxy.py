@@ -18,17 +18,31 @@ IP_ECHO_URL = "https://api.ipify.org"
 TEST_TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 EXAMPLES = (
-    "<code>socks5://host:1080</code>\n"
-    "<code>socks5://user:pass@host:1080</code>\n"
-    "<code>http://user:pass@host:8080</code>"
+    "<code>host:port</code>\n"
+    "<code>host:port:user:pass</code>\n"
+    "<code>socks5://user:pass@host:port</code>\n"
+    "<code>http://user:pass@host:port</code>"
 )
+ADD_TIMEOUT = 300
+
+_adding: dict[int, tuple[int, float]] = {}
+
+
+def _with_scheme(text: str) -> str:
+    if "://" in text:
+        return text
+    parts = text.split(":")
+    if len(parts) == 4 and "@" not in text and parts[1].isdigit():
+        host, port, user, password = parts
+        return f"http://{user}:{password}@{host}:{port}"
+    return f"http://{text}"
 
 
 def parse_proxy_url(text: str) -> str:
-    text = (text or "").strip()
+    text = _with_scheme((text or "").strip())
     parts = urlsplit(text)
     if parts.scheme.lower() not in SCHEMES:
-        raise ValueError(f"Unsupported or missing scheme. Use one of: {', '.join(SCHEMES)}.")
+        raise ValueError(f"Unsupported type. Use one of: {', '.join(SCHEMES)}.")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("The proxy address must not contain a path.")
     try:
@@ -53,30 +67,33 @@ def describe(url: str) -> str:
 
 def _status_text(proxies: list[dict], note: str = "") -> str:
     active = next((p for p in proxies if p["active"]), None)
-    rows = [ui.kv("Route", describe(active["url"]) if active else "Direct (no proxy)")]
+    rows = [ui.kv("Route", ui.esc(describe(active["url"])) if active else "Direct")]
     if proxies:
-        rows.append(ui.kv(f"Saved ({len(proxies)})", ""))
+        rows.append(ui.kv("Saved", len(proxies)))
         rows += [f"{i}. {'✅ ' if p['active'] else ''}{ui.esc(describe(p['url']))}" for i, p in enumerate(proxies, 1)]
     else:
         rows.append(ui.kv("Saved", "none"))
-    rows += [
-        "",
-        f"Add: {ui.cmd('proxy add', 'url')}",
-        f"Use: {ui.cmd('proxy use', 'n')} · Remove: {ui.cmd('proxy remove', 'n')}",
-        "Direct: <code>/proxy off</code> · Test: <code>/proxy test</code>",
-    ]
     panel = ui.status_panel("Proxy", rows, "Running jobs finish on their previous route.", enabled=active is not None)
     return f"{note}\n\n{panel}" if note else panel
 
 
 def _markup(proxies: list[dict]):
-    rows = []
+    rows = [[ui.button("Add Proxy", "proxy_add")]]
     for i, p in enumerate(proxies, 1):
         label = f"{'✅ ' if p['active'] else ''}{i}. {describe(p['url'])}"
         rows.append([ui.button(label, f"proxy_use:{p['id']}"), ui.button("Delete", f"proxy_del:{p['id']}")])
     rows.append([ui.button("Direct", "proxy_off"), ui.button("Test", "proxy_test")])
     rows.append([ui.button(ui.BTN_BACK, "back_to_menu")])
     return ui.keyboard(*rows)
+
+
+def _add_text(error: str = "") -> str:
+    body = f"Send the proxy address.\n\n{EXAMPLES}\n\n{ui.hint('Without a type, http is used.')}"
+    text = ui.prompt("Proxy", "Add", body)
+    return f"{ui.warning('Invalid proxy', ui.esc(error))}\n\n{text}" if error else text
+
+
+_ADD_MARKUP = ui.keyboard([ui.button(ui.BTN_CANCEL, "proxy_cancel")])
 
 
 async def apply_saved_proxy() -> None:
@@ -131,57 +148,38 @@ async def _activate(proxy_id: int | None, proxies: list[dict]) -> tuple[bool, st
 
 
 async def proxy_command_handler(message: types.Message) -> None:
-    args = (message.text or "").split()[1:]
-    action = args[0].lower() if args else ""
-    proxies = await list_proxies()
-
-    if action == "add":
-        if len(args) < 2:
-            await message.reply(f"{ui.usage('proxy add', 'url')}\n\n{EXAMPLES}")
-            return
-        try:
-            url = parse_proxy_url(args[1])
-        except ValueError as exc:
-            await message.reply(ui.warning("Invalid proxy", f"{ui.esc(exc)}\n\n{EXAMPLES}"))
-            return
-        try:
-            await message.delete()
-        except Exception:
-            pass
-        new_id = await add_proxy(url)
-        note = ui.success("Proxy added", "Tap it below to use it.") if new_id else ui.info("Already saved")
-        await _show(message, note)
-        return
-
-    if action in ("use", "remove", "delete", "rm"):
-        try:
-            target = proxies[int(args[1]) - 1]
-        except (IndexError, ValueError):
-            await message.reply(f"{ui.usage(f'proxy {action}', 'n')}\n{ui.hint('Numbers are shown in /proxy.')}")
-            return
-        if action == "use":
-            note = _result_note(*await _activate(target["id"], proxies))
-        else:
-            await delete_proxy(target["id"])
-            if target["active"]:
-                net.set_proxy(None)
-                note = ui.success("Proxy removed", "Now using a direct connection.")
-            else:
-                note = ui.success("Proxy removed")
-        await _show(message, note)
-        return
-
-    if action == "off":
-        await _show(message, _result_note(*await _activate(None, proxies)))
-        return
-
-    if action == "test":
-        wait = await message.answer(ui.working("Testing connection"))
-        result = await _probe()
-        await ui.safe_edit(message.bot, message.chat.id, wait.message_id, result)
-        return
-
+    _adding.pop(message.chat.id, None)
     await _show(message)
+
+
+async def proxy_message_handler(message: types.Message, is_admin: bool) -> bool:
+    user_id = message.chat.id
+    pending = _adding.get(user_id)
+    if not pending or not message.text:
+        return False
+    panel_id, started = pending
+    if message.text.startswith("/"):
+        return False
+    if not is_admin or time.monotonic() - started > ADD_TIMEOUT:
+        _adding.pop(user_id, None)
+        return False
+
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    try:
+        url = parse_proxy_url(message.text)
+    except ValueError as exc:
+        await ui.safe_edit(message.bot, message.chat.id, panel_id, _add_text(str(exc)), _ADD_MARKUP)
+        return True
+
+    _adding.pop(user_id, None)
+    new_id = await add_proxy(url)
+    note = ui.success("Proxy added", "Tap it below to use it.") if new_id else ui.info("Already saved")
+    proxies = await list_proxies()
+    await ui.safe_edit(message.bot, message.chat.id, panel_id, _status_text(proxies, note), _markup(proxies))
+    return True
 
 
 async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: bool) -> bool:
@@ -193,10 +191,24 @@ async def handle_proxy_callback(callback_query: types.CallbackQuery, is_admin: b
         return True
 
     message = callback_query.message
+    _adding.pop(message.chat.id, None)
     proxies = await list_proxies()
 
     if data == "proxy_open":
+        _adding.pop(message.chat.id, None)
         await callback_query.answer()
+        await _show(message, edit=True)
+        return True
+
+    if data == "proxy_add":
+        _adding[message.chat.id] = (message.message_id, time.monotonic())
+        await callback_query.answer()
+        await ui.safe_edit(message.bot, message.chat.id, message.message_id, _add_text(), _ADD_MARKUP)
+        return True
+
+    if data == "proxy_cancel":
+        _adding.pop(message.chat.id, None)
+        await callback_query.answer("Cancelled.")
         await _show(message, edit=True)
         return True
 
