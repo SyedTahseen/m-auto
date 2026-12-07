@@ -39,9 +39,8 @@ SPEED_LEVELS: dict[str, tuple[str, float]] = {
 }
 
 UPDATE_INTERVAL = 3
-CARD_MIN_INTERVAL = 1.2
+CARD_MIN_INTERVAL = 1.1
 _TG_MESSAGE_LIMIT = 4096
-_CARD_SEPARATOR = "\n\n"
 _CARD_MAX_BACKLOG = 500 * _TG_MESSAGE_LIMIT
 _CARD_MAX_FLUSH_WAIT = 120.0
 
@@ -148,17 +147,9 @@ class CardBuffer:
         return max(self._blocked_until, self._last_sent + self._min_interval)
 
     def _take_chunk(self) -> str:
-        parts: list[str] = []
-        size = 0
-        while self._pending:
-            card = self._pending[0]
-            extra = len(card) + (len(_CARD_SEPARATOR) if parts else 0)
-            if parts and size + extra > _TG_MESSAGE_LIMIT:
-                break
-            parts.append(self._pending.pop(0))
-            self._pending_chars -= len(card)
-            size += extra
-        return _CARD_SEPARATOR.join(parts)
+        card = self._pending.pop(0)
+        self._pending_chars -= len(card)
+        return card[:_TG_MESSAGE_LIMIT]
 
     async def _send_one(self) -> None:
         chunk = self._take_chunk()
@@ -355,7 +346,6 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             if speed > 0:
                 await asyncio.sleep(speed)
 
-    await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
     await ui.safe_edit(
@@ -367,6 +357,7 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
             stopped_by_user=state.get("stopped_by_user", False),
         ),
     )
+    await cards.flush(force=True)
 
 
 async def run_requests_parallel(user_id, bot, tokens: list[dict],
@@ -475,7 +466,6 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
     state["finalized"] = False
     await ui.safe_edit(bot, user_id, status_message_id, format_progress(accounts, names), STOP_MARKUP)
     await asyncio.gather(*(_worker(idx, tok) for idx, tok in enumerate(tokens)))
-    await cards.flush(force=True)
     end_time = datetime.now()
     state["finalized"] = True
     await ui.safe_edit(
@@ -483,6 +473,7 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
         _format_result(accounts, names, start_time, end_time,
                        stopped_by_user=state.get("stopped_by_user", False)),
     )
+    await cards.flush(force=True)
 
 
 async def _start_current_run(user_id, state: dict, bot, current_token: str,
