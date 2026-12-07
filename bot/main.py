@@ -37,8 +37,8 @@ from bot.features.blocklist import (
 )
 from bot.features.proxy import apply_saved_proxy, handle_proxy_callback, proxy_command_handler
 from bot.features.signup import signup_callback_handler, signup_message_handler
-from bot.features.spammer import spammer_command, spammer_message_handler, spammer_callback_handler
-from bot.core.device_info import random_device_info
+from bot.features.mass import mass_command as start_mass, mass_message_handler, mass_callback_handler
+from bot.core.devices import random_device_info
 
 load_dotenv()
 
@@ -359,9 +359,9 @@ async def countries_cmd(message: types.Message) -> None:
     await countries_command_handler(message)
 
 
-@router.message(Command("spam"))
-async def spam_command(message: types.Message) -> None:
-    await spammer_command(message)
+@router.message(Command("mass"))
+async def mass_command(message: types.Message) -> None:
+    await start_mass(message)
 
 
 @router.message(Command("transfer"))
@@ -480,7 +480,7 @@ async def handle_main_message(message: types.Message) -> None:
             await status_msg.edit_text(ui.failure("Restore failed", ui.esc(e)))
         return
 
-    if await spammer_message_handler(message):
+    if await mass_message_handler(message):
         return
     if await signup_message_handler(message):
         return
@@ -559,11 +559,11 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         return
 
 
-    if await spammer_callback_handler(callback_query):
+    if await mass_callback_handler(callback_query):
         return
     if await signup_callback_handler(callback_query):
         return
-    if (callback_query.data or "").startswith(("spammer_", "signup_", "signin_")):
+    if (callback_query.data or "").startswith(("mass_", "signup_", "signin_")):
         await callback_query.answer(ui.SESSION_EXPIRED)
         try:
             await callback_query.message.edit_reply_markup(reply_markup=None)
@@ -735,7 +735,7 @@ async def set_bot_commands() -> None:
         BotCommand(command="add",       description="Add a person by ID"),
         BotCommand(command="block",     description="Permanently block a user by ID"),
         BotCommand(command="countries", description="Manage the country filter"),
-        BotCommand(command="spam",      description="Create multiple accounts"),
+        BotCommand(command="mass",      description="Create multiple accounts"),
         BotCommand(command="invoke",    description="Remove disabled accounts"),
         BotCommand(command="assign",    description="Refresh tokens for all accounts"),
         BotCommand(command="password",  description="Enter the access password"),

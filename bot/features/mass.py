@@ -11,7 +11,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from bot.core import meeff
 from bot import ui
 from bot.core.db import set_token, set_info_card, set_user_filters, set_device_info
-from bot.core.device_info import random_device_info
+from bot.core.devices import random_device_info
 from bot.features.signup import DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
 from bot.core import net
 from bot.core.net import shared_session
@@ -19,25 +19,25 @@ from bot.core.net import shared_session
 logger = logging.getLogger(__name__)
 
 SPAMMER_MENU = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="mass_menu")]
 ])
 SPAMMER_DONE_PHOTOS = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_photos_done")],
-    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="mass_photos_done")],
+    [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="mass_menu")]
 ])
 SPAMMER_FINAL_DONE = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="spammer_close")]
+    [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="mass_close")]
 ])
 
 def get_verify_markup():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Verify All", callback_data="spammer_verify_all")],
-        [InlineKeyboardButton(text="Resend All", callback_data="spammer_resend_all")],
-        [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
-        [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="spammer_menu")]
+        [InlineKeyboardButton(text="Verify All", callback_data="mass_verify_all")],
+        [InlineKeyboardButton(text="Resend All", callback_data="mass_resend_all")],
+        [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="mass_final_done")],
+        [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="mass_menu")]
     ])
 
-spammer_states = {}
+mass_states = {}
 
 PHOTO_LIMIT = 6
 SPAMMER_COUNTRY_PROMPT = "Enter a 2–3 letter country code, for example <code>US</code>, or <code>all</code> for every country."
@@ -115,13 +115,13 @@ async def check_many_emails(emails, needed, concurrency=20):
 
     return found
 
-async def spammer_command(message: Message):
-    spammer_states[message.chat.id] = {"stage": "menu"}
+async def mass_command(message: Message):
+    mass_states[message.chat.id] = {"stage": "menu"}
     await message.answer(ask("Accounts", "How many accounts should be created? Enter a number from 2 to 50."), reply_markup=SPAMMER_MENU)
 
-async def spammer_message_handler(message: Message):
+async def mass_message_handler(message: Message):
     user_id = message.chat.id
-    state = spammer_states.get(user_id)
+    state = mass_states.get(user_id)
     if not state:
         return False
     if message.text and message.text.startswith("/"):
@@ -341,33 +341,33 @@ async def spammer_message_handler(message: Message):
 
     return False
 
-async def spammer_callback_handler(callback: CallbackQuery):
+async def mass_callback_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
-    if callback.data == "spammer_close":
-        spammer_states.pop(user_id, None)
+    if callback.data == "mass_close":
+        mass_states.pop(user_id, None)
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
         await callback.answer()
         return True
-    state = spammer_states.get(user_id)
+    state = mass_states.get(user_id)
     if not state:
         return False
 
-    if callback.data == "spammer_menu":
-        spammer_states.pop(user_id, None)
+    if callback.data == "mass_menu":
+        mass_states.pop(user_id, None)
         await callback.message.edit_text(ui.cancelled("Mass sign-up"), reply_markup=None)
         await callback.answer()
         return True
 
-    if callback.data == "spammer_photos_done":
+    if callback.data == "mass_photos_done":
         state["stage"] = "ask_country"
         await callback.message.edit_text(ask("Filter country", SPAMMER_COUNTRY_PROMPT), reply_markup=SPAMMER_MENU)
         await callback.answer()
         return True
 
-    if callback.data == "spammer_verify_all":
+    if callback.data == "mass_verify_all":
         to_check = state.get("not_verified", [])
         if not to_check and not state.get("verified"):
             to_check = [acc["email"] for acc in state.get("accounts", []) if not acc.get("signup_failed")]
@@ -456,11 +456,11 @@ async def spammer_callback_handler(callback: CallbackQuery):
                 "\n".join(f"<code>{ui.esc(e)}</code>" for e in verified),
             )
             await callback.message.edit_text(msg, reply_markup=SPAMMER_FINAL_DONE)
-            spammer_states.pop(user_id, None)
+            mass_states.pop(user_id, None)
         await callback.answer()
         return True
 
-    if callback.data == "spammer_resend_all":
+    if callback.data == "mass_resend_all":
         not_verified = state.get("not_verified", [])
         resend_results = []
         email_to_account = {acc["email"]: acc for acc in state.get("accounts", []) if not acc.get("signup_failed")}
@@ -485,8 +485,8 @@ async def spammer_callback_handler(callback: CallbackQuery):
         await callback.answer()
         return True
 
-    if callback.data == "spammer_final_done":
-        spammer_states.pop(user_id, None)
+    if callback.data == "mass_final_done":
+        mass_states.pop(user_id, None)
         await callback.message.edit_text(ui.success("Mass sign-up finished", "All accounts have been processed."), reply_markup=None)
         await callback.answer()
         return True
