@@ -26,8 +26,7 @@ SPAMMER_DONE_PHOTOS = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="spammer_menu")]
 ])
 SPAMMER_FINAL_DONE = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text=ui.BTN_DONE, callback_data="spammer_final_done")],
-    [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="spammer_menu")]
+    [InlineKeyboardButton(text=ui.BTN_CLOSE, callback_data="spammer_close")]
 ])
 
 def get_verify_markup():
@@ -344,6 +343,14 @@ async def spammer_message_handler(message: Message):
 
 async def spammer_callback_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
+    if callback.data == "spammer_close":
+        spammer_states.pop(user_id, None)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await callback.answer()
+        return True
     state = spammer_states.get(user_id)
     if not state:
         return False
@@ -449,7 +456,7 @@ async def spammer_callback_handler(callback: CallbackQuery):
                 "\n".join(f"<code>{ui.esc(e)}</code>" for e in verified),
             )
             await callback.message.edit_text(msg, reply_markup=SPAMMER_FINAL_DONE)
-            state.clear()
+            spammer_states.pop(user_id, None)
         await callback.answer()
         return True
 

@@ -563,6 +563,13 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         return
     if await signup_callback_handler(callback_query):
         return
+    if (callback_query.data or "").startswith(("spammer_", "signup_", "signin_")):
+        await callback_query.answer(ui.SESSION_EXPIRED)
+        try:
+            await callback_query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
     if await handle_blocklist_callback(callback_query):
         return
     if await handle_unsubscribe_callback(callback_query, state, bot, user_id, get_current_account, get_tokens, unsubscribe_everyone):
@@ -687,7 +694,7 @@ async def callback_handler(callback_query: CallbackQuery) -> None:
         try:
             from aiogram.types import BufferedInputFile
             db_bytes = await backup_db()
-            filename = f"meeff_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+            filename = f"meeff_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.db"
             await callback_query.message.answer_document(
                 BufferedInputFile(db_bytes, filename=filename),
                 caption=ui.success(

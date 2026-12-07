@@ -39,11 +39,11 @@ SPEED_LEVELS: dict[str, tuple[str, float]] = {
 }
 
 UPDATE_INTERVAL = 3
-CARD_MIN_INTERVAL = 2.0
+CARD_MIN_INTERVAL = 1.2
 _TG_MESSAGE_LIMIT = 4096
 _CARD_SEPARATOR = "\n\n"
-_CARD_MAX_BACKLOG = 3 * _TG_MESSAGE_LIMIT
-_CARD_MAX_FLUSH_WAIT = 10.0
+_CARD_MAX_BACKLOG = 500 * _TG_MESSAGE_LIMIT
+_CARD_MAX_FLUSH_WAIT = 120.0
 
 
 REQUESTS_CHOICE_MARKUP = ui.scope_markup("requests")
@@ -334,6 +334,11 @@ async def run_requests_single(user_id, state: dict, bot, token: str,
                     state["running"] = False
                     break
 
+                if data.get("errorCode"):
+                    logger.warning("like rejected for %s: %s", user["_id"], data.get("errorCode"))
+                    await asyncio.sleep(1)
+                    continue
+
                 added += 1
                 sent_since_filter += 1
                 if sent_since_filter >= _FILTER_PUSH_INTERVAL:
@@ -443,6 +448,11 @@ async def run_requests_parallel(user_id, bot, tokens: list[dict],
                         acc["running"] = False
                         await _update(force=True)
                         return
+
+                    if data.get("errorCode"):
+                        logger.warning("like rejected for %s: %s", user["_id"], data.get("errorCode"))
+                        await asyncio.sleep(1)
+                        continue
 
                     acc["added"] += 1
                     sent_since_filter += 1
