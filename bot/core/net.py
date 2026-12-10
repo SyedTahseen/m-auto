@@ -7,6 +7,8 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=45, connect=15)
+
 _session: aiohttp.ClientSession | None = None
 _proxy_url: str | None = None
 
@@ -36,6 +38,7 @@ def _connector(limit: int, **kwargs) -> aiohttp.BaseConnector:
 
 
 def new_session(limit: int = 100, **kwargs) -> aiohttp.ClientSession:
+    kwargs.setdefault("timeout", REQUEST_TIMEOUT)
     return aiohttp.ClientSession(connector=_connector(limit), **kwargs)
 
 
@@ -45,6 +48,7 @@ def get_session() -> aiohttp.ClientSession:
         _session = aiohttp.ClientSession(
             connector=_connector(50, keepalive_timeout=30),
             cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=REQUEST_TIMEOUT,
         )
     return _session
 

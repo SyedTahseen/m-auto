@@ -21,6 +21,7 @@ from bot.core.db import (
     transfer_user_data, update_token_metadata,
 )
 from bot.core import meeff
+from bot.core import telegram as tg
 from bot import ui
 from bot.core.net import close_session, shared_session
 from bot.features.lounge import lounge_command_handler, handle_lounge_callback, send_lounge
@@ -62,8 +63,10 @@ logger = logging.getLogger(__name__)
 
 
 bot = Bot(token=API_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+bot.session.middleware(tg.RetryAfterMiddleware())
 router = Router()
 dp = Dispatcher()
+dp.update.outer_middleware(tg.slow_update_middleware)
 
 
 user_states: dict[int, dict] = defaultdict(lambda: {
@@ -751,10 +754,12 @@ async def main() -> None:
     await apply_saved_proxy()
     await set_bot_commands()
     dp.include_router(router)
+    lag_task = asyncio.create_task(tg.monitor_loop_lag())
     try:
         logger.info("Bot starting…")
         await dp.start_polling(bot)
     finally:
+        lag_task.cancel()
         await close_session()
         await close_db()
         logger.info("Bot stopped.")
