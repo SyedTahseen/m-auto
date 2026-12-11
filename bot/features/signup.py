@@ -1,3 +1,4 @@
+import asyncio
 
 import logging
 
@@ -427,13 +428,58 @@ async def try_signin(email, password, device_info=None, access_token=None):
 
     async with shared_session() as session:
         async with session.post(url, json=payload, headers=headers) as resp:
-            result = await resp.json(content_type=None)
+            try:
+                result = await resp.json(content_type=None)
+            except Exception:
+                result = None
+            if not isinstance(result, dict):
+                result = {"errorCode": f"HTTP{resp.status}", "errorMessage": f"Unexpected response (HTTP {resp.status})."}
+            elif resp.status >= 400 and not result.get("errorCode"):
+                result["errorCode"] = f"HTTP{resp.status}"
             if result.get("errorCode") == "SecuredPendingDevice":
                 pending_device_id = result.get("pendingDeviceId")
                 tok = result.get("accessToken")
                 if pending_device_id and tok:
                     await verify_pending_device(tok, pending_device_id)
             return result
+
+
+SIGNIN_ATTEMPTS = 3
+KNOWN_LOGIN_ERRORS = ("EmailVerificationRequired", "NotVerified", "SecuredPendingDevice")
+SIGNIN_RETRY_SECONDS = 20
+
+
+def is_rate_limited(result: dict) -> bool:
+    text = f"{result.get('errorCode') or ''} {result.get('errorMessage') or result.get('message') or ''}".lower()
+    return "rate" in text or "too many" in text or "HTTP429" in text.upper()
+
+
+def login_failure_reason(result: dict) -> str:
+    message = result.get("errorMessage") or result.get("message")
+    code = result.get("errorCode")
+    if message and code:
+        return f"{message} [{code}]"
+    return message or (f"Login failed [{code}]" if code else "Login failed (no reason given)")
+
+
+async def signin_with_retry(email, password, device_info=None, access_token=None):
+    result = {}
+    for attempt in range(1, SIGNIN_ATTEMPTS + 1):
+        result = await try_signin(email, password, device_info, access_token=access_token)
+        code = result.get("errorCode")
+        if code == "SecuredPendingDevice":
+            if result.get("accessToken"):
+                access_token = result["accessToken"]
+            await asyncio.sleep(2)
+        elif is_rate_limited(result):
+            logger.warning("Sign-in rate limited for %s (attempt %s)", email, attempt)
+            await asyncio.sleep(SIGNIN_RETRY_SECONDS * attempt)
+        elif access_token and not result.get("accessToken") and result.get("errorCode") not in KNOWN_LOGIN_ERRORS:
+            logger.warning("Sign-in failed with a saved token for %s (%s); retrying without it", email, login_failure_reason(result))
+            access_token = None
+        else:
+            return result
+    return result
 
 async def verify_pending_device(access_token, pending_device_id):
     url = meeff.pending_device_url(pending_device_id)

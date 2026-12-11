@@ -12,11 +12,13 @@ from bot.core import meeff
 from bot import ui
 from bot.core.db import set_token, set_info_card, set_user_filters, set_device_info
 from bot.core.devices import random_device_info
-from bot.features.signup import DEFAULT_FILTER, try_signup, try_signin, resend_verification_email, meeff_upload_image
+from bot.features.signup import DEFAULT_FILTER, try_signup, signin_with_retry, login_failure_reason, resend_verification_email, meeff_upload_image
 from bot.core import net
 from bot.core.net import shared_session
 
 logger = logging.getLogger(__name__)
+
+ACCOUNT_GAP_SECONDS = 3
 
 SPAMMER_MENU = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text=ui.BTN_CANCEL, callback_data="mass_menu")]
@@ -303,7 +305,9 @@ async def mass_message_handler(message: Message):
         state["stage"] = "signup_submit"
         signup_msg = await message.answer(ui.working(f"Creating {len(state['emails'])} accounts"))
         accounts = []
-        for eml in state["emails"]:
+        for position, eml in enumerate(state["emails"]):
+            if position:
+                await asyncio.sleep(ACCOUNT_GAP_SECONDS)
             user_state = {
                 "email": eml,
                 "password": state["password"],
@@ -317,7 +321,7 @@ async def mass_message_handler(message: Message):
             }
             signup_result = await try_signup(user_state)
             if signup_result.get("user", {}).get("_id"):
-                initial_login = await try_signin(user_state["email"], user_state["password"], user_state.get("device_info"))
+                initial_login = await signin_with_retry(user_state["email"], user_state["password"], user_state.get("device_info"))
                 if initial_login.get("accessToken"):
                     user_state["pending_access_token"] = initial_login["accessToken"]
                 accounts.append(user_state)
@@ -340,6 +344,7 @@ async def mass_message_handler(message: Message):
         return True
 
     return False
+
 
 async def mass_callback_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
@@ -368,6 +373,7 @@ async def mass_callback_handler(callback: CallbackQuery):
         return True
 
     if callback.data == "mass_verify_all":
+        await callback.answer()
         to_check = state.get("not_verified", [])
         if not to_check and not state.get("verified"):
             to_check = [acc["email"] for acc in state.get("accounts", []) if not acc.get("signup_failed")]
@@ -387,10 +393,10 @@ async def mass_callback_handler(callback: CallbackQuery):
                 f"{ui.kv('Unverified so far', len(still_unverified))}",
                 reply_markup=None,
             )
-            login_result = await try_signin(account["email"], account["password"], account.get("device_info"), access_token=account.get("pending_access_token"))
+            login_result = await signin_with_retry(account["email"], account["password"], account.get("device_info"), access_token=account.get("pending_access_token"))
             error_code = login_result.get("errorCode")
             access_token = login_result.get("accessToken")
-            error_msg = login_result.get("errorMessage") or login_result.get("message") or "login failed"
+            error_msg = login_failure_reason(login_result)
             if access_token and (not error_code or error_code == ""):
                 if email not in verified:
                     await set_token(user_id, access_token, account["name"], email)
@@ -422,18 +428,20 @@ async def mass_callback_handler(callback: CallbackQuery):
             elif error_code in ("EmailVerificationRequired", "NotVerified"):
                 still_unverified.append(f"{email} (not verified)")
             else:
+                logger.warning("Sign-in failed for %s: %s", email, error_msg)
                 still_unverified.append(f"{email} ({error_msg})")
 
             if idx < total - 1:
                 for remaining in range(DELAY_SECONDS, 0, -1):
-                    await callback.message.edit_text(
-                        f"<b>Account {idx + 1}/{total}</b> — {'✅ verified' if email in verified else '⚠️ unverified'}\n\n"
-                        f"<code>{ui.esc(email)}</code>\n"
-                        f"{ui.kv('Verified so far', len(verified))}\n"
-                        f"{ui.kv('Unverified so far', len(still_unverified))}\n\n"
-                        f"{ui.hint(f'Next account in {remaining}s…')}",
-                        reply_markup=None,
-                    )
+                    if remaining % 5 == 0:
+                        await callback.message.edit_text(
+                            f"<b>Account {idx + 1}/{total}</b> — {'✅ verified' if email in verified else '⚠️ unverified'}\n\n"
+                            f"<code>{ui.esc(email)}</code>\n"
+                            f"{ui.kv('Verified so far', len(verified))}\n"
+                            f"{ui.kv('Unverified so far', len(still_unverified))}\n\n"
+                            f"{ui.hint(f'Next account in {remaining}s…')}",
+                            reply_markup=None,
+                        )
                     await asyncio.sleep(1)
         state["verified"] = verified
         state["not_verified"] = [e.split(" ")[0] for e in still_unverified]
@@ -457,16 +465,16 @@ async def mass_callback_handler(callback: CallbackQuery):
             )
             await callback.message.edit_text(msg, reply_markup=SPAMMER_FINAL_DONE)
             mass_states.pop(user_id, None)
-        await callback.answer()
         return True
 
     if callback.data == "mass_resend_all":
+        await callback.answer()
         not_verified = state.get("not_verified", [])
         resend_results = []
         email_to_account = {acc["email"]: acc for acc in state.get("accounts", []) if not acc.get("signup_failed")}
         for email in not_verified:
             account = email_to_account[email]
-            login_result = await try_signin(account["email"], account["password"], account.get("device_info"), access_token=account.get("pending_access_token"))
+            login_result = await signin_with_retry(account["email"], account["password"], account.get("device_info"), access_token=account.get("pending_access_token"))
             access_token = login_result.get("accessToken")
             if access_token:
 
@@ -477,12 +485,11 @@ async def mass_callback_handler(callback: CallbackQuery):
                 else:
                     resend_results.append(f"❌ <code>{ui.esc(account['email'])}</code> — {ui.api_error(resend_result)}")
             else:
-                resend_results.append(f"❌ <code>{ui.esc(account['email'])}</code> — could not sign in to resend")
+                resend_results.append(f"❌ <code>{ui.esc(account['email'])}</code> — {ui.esc(login_failure_reason(login_result))}")
         await callback.message.edit_text(
             ui.info("Verification emails sent", "\n".join(resend_results) + f"\n\n{ui.hint('Verify the emails, then tap Verify All.')}"),
             reply_markup=get_verify_markup(),
         )
-        await callback.answer()
         return True
 
     if callback.data == "mass_final_done":
