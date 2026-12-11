@@ -31,7 +31,7 @@ from bot.features.unsubscribe import unsubscribe_command_handler, handle_unsubsc
 from bot.features.filters import filter_command, set_filter
 from bot.features.aio import aio_markup, aio_callback_handler
 from bot.features.allcountry import run_all_countries, handle_all_countries_callback
-from bot.features.countries import countries_command_handler, handle_countries_callback
+from bot.features.countries import countries_command_handler, countries_message_handler, handle_countries_callback
 from bot.features.requests import handle_requests_callback, handle_custom_speed_message
 from bot.features.blocklist import (
     blocklist_command, handle_blocklist_callback,
@@ -491,6 +491,8 @@ async def handle_main_message(message: types.Message) -> None:
         return
 
     if await proxy_message_handler(message, is_admin(user_id)):
+        return
+    if await countries_message_handler(message):
         return
     if await mass_message_handler(message):
         return
