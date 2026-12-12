@@ -15,11 +15,21 @@ logger = logging.getLogger(__name__)
 
 
 NATIONALITY_COUNTRIES = [
-    ("RU", "🇷🇺"), ("UA", "🇺🇦"), ("BY", "🇧🇾"), ("IR", "🇮🇷"), ("PH", "🇵🇭"),
-    ("PK", "🇵🇰"), ("US", "🇺🇸"), ("IN", "🇮🇳"), ("DE", "🇩🇪"), ("FR", "🇫🇷"),
-    ("BR", "🇧🇷"), ("CN", "🇨🇳"), ("JP", "🇯🇵"), ("KR", "🇰🇷"), ("CA", "🇨🇦"),
-    ("AU", "🇦🇺"), ("IT", "🇮🇹"), ("ES", "🇪🇸"), ("ZA", "🇿🇦"), ("TR", "🇹🇷"),
+    ("RU", "🇷🇺"), ("UA", "🇺🇦"), ("BY", "🇧🇾"), ("PL", "🇵🇱"),
+    ("CZ", "🇨🇿"), ("SK", "🇸🇰"), ("HU", "🇭🇺"), ("RO", "🇷🇴"),
+    ("BG", "🇧🇬"), ("RS", "🇷🇸"), ("HR", "🇭🇷"), ("MD", "🇲🇩"),
+    ("LT", "🇱🇹"), ("LV", "🇱🇻"), ("EE", "🇪🇪"), ("FI", "🇫🇮"),
+    ("SE", "🇸🇪"), ("NO", "🇳🇴"), ("DK", "🇩🇰"), ("NL", "🇳🇱"),
+    ("DE", "🇩🇪"), ("AT", "🇦🇹"), ("CH", "🇨🇭"), ("BE", "🇧🇪"),
+    ("FR", "🇫🇷"), ("GB", "🇬🇧"), ("IE", "🇮🇪"), ("IT", "🇮🇹"),
+    ("ES", "🇪🇸"), ("PT", "🇵🇹"), ("GR", "🇬🇷"), ("TR", "🇹🇷"),
+    ("US", "🇺🇸"), ("CA", "🇨🇦"), ("AU", "🇦🇺"), ("NZ", "🇳🇿"),
+    ("BR", "🇧🇷"), ("ZA", "🇿🇦"), ("IR", "🇮🇷"), ("PH", "🇵🇭"),
+    ("PK", "🇵🇰"), ("IN", "🇮🇳"), ("CN", "🇨🇳"), ("JP", "🇯🇵"),
+    ("KR", "🇰🇷"),
 ]
+
+NATIONALITY_COLUMNS = 4
 
 GENDER_MAP = {"male": 6, "female": 5, "all": 7}
 
@@ -57,12 +67,14 @@ def get_age_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_nationality_keyboard() -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(text=f"{flag} {code}", callback_data=f"filter_nationality_{code}")
+        for code, flag in NATIONALITY_COUNTRIES
+    ]
+    grid = [buttons[i:i + NATIONALITY_COLUMNS] for i in range(0, len(buttons), NATIONALITY_COLUMNS)]
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="All Countries", callback_data="filter_nationality_all")],
-        *[
-            [InlineKeyboardButton(text=f"{flag} {code}", callback_data=f"filter_nationality_{code}")]
-            for code, flag in NATIONALITY_COUNTRIES
-        ],
+        *grid,
         [InlineKeyboardButton(text=ui.BTN_BACK, callback_data="filter_back")],
     ])
 
